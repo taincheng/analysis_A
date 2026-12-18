@@ -1,0 +1,337 @@
+"""非敏感配置加载与同花顺凭据安全读取模块。
+
+安全红线：
+- 同花顺 API Key 仅在运行时从用户级 credentials.env (0600) 读取；
+- 严禁在 repr / str / 日志 / 异常 / HTML 中输出任何明文 Key 或其片段。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+# 凭据泄露检测正则（用于输出与 HTML 防护断言）
+SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"sk-fuyao-[A-Za-z0-9_\-]{6,}", re.IGNORECASE),
+    re.compile(r"HITHINK_FINANCE_API_KEY\s*=\s*\S+", re.IGNORECASE),
+)
+
+REDACTED_PLACEHOLDER = "<REDACTED>"
+
+
+class SecretStr:
+    """不可打印、不可意外泄露的密钥包装对象。"""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def get_secret_value(self) -> str:
+        """仅在底层 HTTP Header 注入时显式调用。"""
+        return self._value
+
+    def is_set(self) -> bool:
+        return bool(self._value and self._value.strip())
+
+    def __repr__(self) -> str:
+        return f"SecretStr({REDACTED_PLACEHOLDER!r})"
+
+    def __str__(self) -> str:
+        return REDACTED_PLACEHOLDER
+
+    def __bool__(self) -> bool:
+        return self.is_set()
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, SecretStr):
+            return self._value == other._value
+        return False
+
+
+def sanitize_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
+    """对任意文本做脱敏处理，清除已知密钥模式与指定明文。"""
+    cleaned = text
+    for secret in extra_secrets:
+        if secret and len(secret) >= 6:
+            cleaned = cleaned.replace(secret, REDACTED_PLACEHOLDER)
+    for pattern in SECRET_PATTERNS:
+        cleaned = pattern.sub(REDACTED_PLACEHOLDER, cleaned)
+    return cleaned
+
+
+def contains_secret_leak(text: str, extra_secrets: tuple[str, ...] = ()) -> bool:
+    """检查文本是否包含任何疑似 API Key 泄露。"""
+    for secret in extra_secrets:
+        if secret and len(secret) >= 6 and secret in text:
+            return True
+    return any(pattern.search(text) is not None for pattern in SECRET_PATTERNS)
+
+
+def detect_project_root() -> Path:
+    """定位 bruce-observer 项目根目录。"""
+    env_root = os.environ.get("BRUCE_OBSERVER_ROOT")
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    # src/bruce_observer/config.py -> parents[2] == bruce-observer/
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "config" / "settings.toml").exists():
+        return candidate
+    cwd = Path.cwd().resolve()
+    if (cwd / "config" / "settings.toml").exists():
+        return cwd
+    return candidate
+
+
+def _resolve_path(raw: str, project_root: Path) -> Path:
+    p = Path(raw).expanduser()
+    if p.is_absolute():
+        return p
+    return (project_root / p).resolve()
+
+
+@dataclass(frozen=True)
+class CredentialsStatus:
+    """credentials.env 安全巡检结果（不含任何 Key 明文或片段）。"""
+
+    path: Path
+    exists: bool
+    mode_octal: str | None
+    is_secure_mode: bool
+    key_present: bool
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ApiSettings:
+    base_url: str = "https://fuyao.aicubes.cn"
+    timeout_seconds: float = 30.0
+    max_qps: float = 2.0
+    max_retries: int = 5
+    backoff_base_seconds: float = 1.5
+    backoff_max_seconds: float = 30.0
+    cache_ttl_hours: int = 24
+
+
+@dataclass(frozen=True)
+class L3Settings:
+    flat_rel_tol: float = 1e-9
+    vol_ratio_windows: tuple[int, ...] = (5, 20, 60)
+    default_universes: tuple[str, ...] = ("all_a", "sh_sz")
+
+
+@dataclass(frozen=True)
+class FuturesSettings:
+    target_variety: str = "IF"
+    spot_index_code: str = "000300.SH"
+    dividend_months: tuple[int, ...] = (5, 6, 7, 8)
+    near_expiry_days: int = 5
+
+
+@dataclass(frozen=True)
+class OptionsSettings:
+    target_varieties: tuple[str, ...] = ("IO", "510300O", "510500O")
+    coverage_warn_threshold: float = 0.95
+    expiry_week_days: int = 5
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    """Bruce Observer 运行时配置对象（绝不泄露任何密钥）。"""
+
+    project_root: Path
+    settings_path: Path
+    market_duckdb_path: Path
+    bruce_duckdb_path: Path
+    cache_dir: Path
+    output_dir: Path
+    migrations_dir: Path
+    queries_dir: Path
+    credentials_env_path: Path
+    node24_bin_dir: Path
+    hithink_cli_bin: Path
+    timezone: str = "Asia/Shanghai"
+    api: ApiSettings = field(default_factory=ApiSettings)
+    l3: L3Settings = field(default_factory=L3Settings)
+    futures: FuturesSettings = field(default_factory=FuturesSettings)
+    options: OptionsSettings = field(default_factory=OptionsSettings)
+    _api_key_cache: SecretStr | None = field(default=None, repr=False, compare=False)
+
+    def check_credentials_file(self) -> CredentialsStatus:
+        """检查 credentials.env 是否存在、权限是否为 0600 且包含有效 Key。"""
+        p = self.credentials_env_path
+        if not p.exists():
+            return CredentialsStatus(
+                path=p,
+                exists=False,
+                mode_octal=None,
+                is_secure_mode=False,
+                key_present=False,
+                error="凭据文件不存在",
+            )
+        try:
+            st = p.stat()
+            perm_bits = stat.S_IMODE(st.st_mode)
+            mode_octal = f"{perm_bits:04o}"
+            # 允许 0600 或 0400（仅文件所有者可读）
+            is_secure = (perm_bits & 0o077) == 0
+            secret = _parse_api_key_from_env_file(p)
+            key_present = secret.is_set()
+            err = None
+            if not is_secure:
+                err = f"权限过宽 ({mode_octal})，建议 chmod 600"
+            elif not key_present:
+                err = "文件中未找到非空的 HITHINK_FINANCE_API_KEY"
+            return CredentialsStatus(
+                path=p,
+                exists=True,
+                mode_octal=mode_octal,
+                is_secure_mode=is_secure,
+                key_present=key_present,
+                error=err,
+            )
+        except OSError as exc:
+            return CredentialsStatus(
+                path=p,
+                exists=True,
+                mode_octal=None,
+                is_secure_mode=False,
+                key_present=False,
+                error=f"读取凭据文件失败: {type(exc).__name__}",
+            )
+
+    def load_api_key(self) -> SecretStr:
+        """按安全契约加载同花顺 REST API Key（优先 credentials.env，其次环境变量）。"""
+        if self._api_key_cache is not None and self._api_key_cache.is_set():
+            return self._api_key_cache
+        if self.credentials_env_path.exists():
+            secret = _parse_api_key_from_env_file(self.credentials_env_path)
+            if secret.is_set():
+                return secret
+        env_key = os.environ.get("HITHINK_FINANCE_API_KEY", "").strip()
+        if env_key:
+            return SecretStr(env_key)
+        raise RuntimeError(
+            f"未找到同花顺 API Key：请检查 {self.credentials_env_path} 或环境变量 HITHINK_FINANCE_API_KEY"
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"AppConfig(project_root={self.project_root}, "
+            f"bruce_duckdb_path={self.bruce_duckdb_path}, "
+            f"market_duckdb_path={self.market_duckdb_path}, "
+            f"api_base_url={self.api.base_url!r}, api_key={REDACTED_PLACEHOLDER!r})"
+        )
+
+    __str__ = __repr__
+
+
+def _parse_api_key_from_env_file(path: Path) -> SecretStr:
+    """解析 KEY=VALUE 格式的 credentials.env，去除可选首尾引号。"""
+    content = path.read_text(encoding="utf-8")
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() == "HITHINK_FINANCE_API_KEY":
+            val = v.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1].strip()
+            return SecretStr(val)
+    return SecretStr("")
+
+
+def load_config(
+    settings_path: Path | str | None = None,
+    project_root: Path | str | None = None,
+) -> AppConfig:
+    """加载 config/settings.toml 并构建 AppConfig。"""
+    root = Path(project_root).expanduser().resolve() if project_root else detect_project_root()
+    cfg_path = (
+        Path(settings_path).expanduser().resolve()
+        if settings_path
+        else (root / "config" / "settings.toml").resolve()
+    )
+
+    raw: dict[str, Any] = {}
+    if cfg_path.exists():
+        with cfg_path.open("rb") as fh:
+            raw = tomllib.load(fh)
+
+    paths = raw.get("paths", {})
+    api_raw = raw.get("api", {})
+    l3_raw = raw.get("l3", {})
+    fut_raw = raw.get("futures", {})
+    opt_raw = raw.get("options", {})
+    tz_raw = raw.get("timezone", {})
+
+    market_db_str = os.environ.get(
+        "BRUCE_MARKET_DUCKDB",
+        paths.get(
+            "market_duckdb",
+            "/Users/zhangtc/Library/Application Support/hithink-finance/data/market.duckdb",
+        ),
+    )
+    bruce_db_str = os.environ.get("BRUCE_DUCKDB", paths.get("bruce_duckdb", "data/bruce.duckdb"))
+    creds_str = os.environ.get(
+        "BRUCE_CREDENTIALS_ENV",
+        paths.get(
+            "credentials_env",
+            "/Users/zhangtc/Library/Application Support/hithink-finance/credentials.env",
+        ),
+    )
+
+    return AppConfig(
+        project_root=root,
+        settings_path=cfg_path,
+        market_duckdb_path=_resolve_path(market_db_str, root),
+        bruce_duckdb_path=_resolve_path(bruce_db_str, root),
+        cache_dir=_resolve_path(paths.get("cache_dir", "data/cache"), root),
+        output_dir=_resolve_path(paths.get("output_dir", "output"), root),
+        migrations_dir=_resolve_path(paths.get("migrations_dir", "sql/migrations"), root),
+        queries_dir=_resolve_path(paths.get("queries_dir", "sql/queries"), root),
+        credentials_env_path=_resolve_path(creds_str, root),
+        node24_bin_dir=_resolve_path(
+            paths.get("node24_bin_dir", "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin"),
+            root,
+        ),
+        hithink_cli_bin=_resolve_path(
+            paths.get(
+                "hithink_cli_bin",
+                "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin/hithink-finance",
+            ),
+            root,
+        ),
+        timezone=str(tz_raw.get("name", "Asia/Shanghai")),
+        api=ApiSettings(
+            base_url=str(api_raw.get("base_url", "https://fuyao.aicubes.cn")).rstrip("/"),
+            timeout_seconds=float(api_raw.get("timeout_seconds", 30.0)),
+            max_qps=float(api_raw.get("max_qps", 2.0)),
+            max_retries=int(api_raw.get("max_retries", 5)),
+            backoff_base_seconds=float(api_raw.get("backoff_base_seconds", 1.5)),
+            backoff_max_seconds=float(api_raw.get("backoff_max_seconds", 30.0)),
+            cache_ttl_hours=int(api_raw.get("cache_ttl_hours", 24)),
+        ),
+        l3=L3Settings(
+            flat_rel_tol=float(l3_raw.get("flat_rel_tol", 1e-9)),
+            vol_ratio_windows=tuple(int(w) for w in l3_raw.get("vol_ratio_windows", [5, 20, 60])),
+            default_universes=tuple(str(u) for u in l3_raw.get("default_universes", ["all_a", "sh_sz"])),
+        ),
+        futures=FuturesSettings(
+            target_variety=str(fut_raw.get("target_variety", "IF")),
+            spot_index_code=str(fut_raw.get("spot_index_code", "000300.SH")),
+            dividend_months=tuple(int(m) for m in fut_raw.get("dividend_months", [5, 6, 7, 8])),
+            near_expiry_days=int(fut_raw.get("near_expiry_days", 5)),
+        ),
+        options=OptionsSettings(
+            target_varieties=tuple(str(v) for v in opt_raw.get("target_varieties", ["IO", "510300O", "510500O"])),
+            coverage_warn_threshold=float(opt_raw.get("coverage_warn_threshold", 0.95)),
+            expiry_week_days=int(opt_raw.get("expiry_week_days", 5)),
+        ),
+    )

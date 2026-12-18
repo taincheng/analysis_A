@@ -1,0 +1,29 @@
+# Virtual environments
+.venv/
+venv/
+
+# Runtime databases and caches (never commit)
+data/*.duckdb*
+data/cache/
+*.duckdb
+*.duckdb.wal
+
+# Generated artifacts
+output/
+
+# Secrets / credentials (strictly forbidden in git)
+.env
+.env.*
+*credentials*
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# OS files
+.DS_Store

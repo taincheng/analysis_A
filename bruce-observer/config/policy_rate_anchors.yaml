@@ -1,0 +1,96 @@
+# 中国人民银行主要政策利率锚与临时正逆回购利率走廊版本表（2020–2026）
+# 数据依据：中国人民银行总行官网《公开市场业务公告》（125469）与《公开市场业务交易公告》（125475）
+# 用途：供 L1 环境层按 `obs_date >= effective_date` 动态匹配当期政策锚与走廊上下限，杜绝跨年拿错基准。
+
+schema_version: "1.0"
+updated_at: "2026-12-18"
+source: "中国人民银行总行官网《公开市场业务公告》"
+
+anchors:
+  - effective_date: "2020-02-03"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 2.40
+    corridor_floor_bp: null
+    corridor_ceiling_bp: null
+    anchor_regime: "mlf_dual"
+    note: "疫情初期 7 天逆回购利率由 2.50% 下调 10bp 至 2.40%（7D OMO + 1Y MLF 双轨期）"
+
+  - effective_date: "2020-03-30"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 2.20
+    corridor_floor_bp: null
+    corridor_ceiling_bp: null
+    anchor_regime: "mlf_dual"
+    note: "逆周期调节，7 天逆回购利率下调 20bp 至 2.20%"
+
+  - effective_date: "2022-01-17"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 2.10
+    corridor_floor_bp: null
+    corridor_ceiling_bp: null
+    anchor_regime: "mlf_dual"
+    note: "7 天逆回购利率下调 10bp 至 2.10%"
+
+  - effective_date: "2022-08-15"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 2.00
+    corridor_floor_bp: null
+    corridor_ceiling_bp: null
+    anchor_regime: "mlf_dual"
+    note: "7 天逆回购利率下调 10bp 至 2.00%"
+
+  - effective_date: "2023-06-13"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 1.90
+    corridor_floor_bp: null
+    corridor_ceiling_bp: null
+    anchor_regime: "mlf_dual"
+    note: "7 天逆回购利率下调 10bp 至 1.90%"
+
+  - effective_date: "2023-08-15"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 1.80
+    corridor_floor_bp: null
+    corridor_ceiling_bp: null
+    anchor_regime: "mlf_dual"
+    note: "7 天逆回购利率下调 10bp 至 1.80%"
+
+  - effective_date: "2024-07-08"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 1.80
+    corridor_floor_bp: -20.0
+    corridor_ceiling_bp: 50.0
+    anchor_regime: "omo_7d_corridor"
+    note: "《公开市场业务公告［2024］第3号》：创设临时隔夜正/逆回购，确立以 7D OMO -20bp(1.60%) 为下限、+50bp(2.30%) 为上限的窄利率走廊"
+
+  - effective_date: "2024-07-22"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 1.70
+    corridor_floor_bp: -20.0
+    corridor_ceiling_bp: 50.0
+    anchor_regime: "omo_7d_corridor"
+    note: "《公开市场业务公告［2024］第4号》：7D 逆回购改为固定利率、数量招标并下调 10bp 至 1.70%（走廊 [1.50%, 2.20%]）"
+
+  - effective_date: "2024-09-27"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 1.50
+    corridor_floor_bp: -20.0
+    corridor_ceiling_bp: 50.0
+    anchor_regime: "omo_7d_corridor"
+    note: "《公开市场业务公告［2024］第5号》：7D 逆回购下调 20bp 至 1.50%，临时正逆回购加减点不变（走廊 [1.30%, 2.00%]）"
+
+  - effective_date: "2025-05-08"
+    anchor_tool: "7D_OMO"
+    omo_7d_rate: 1.40
+    corridor_floor_bp: -20.0
+    corridor_ceiling_bp: 50.0
+    anchor_regime: "omo_7d_corridor"
+    note: "《公开市场业务公告［2025］第1号（2025-05-07发布）》：7D 逆回购下调 10bp 至 1.40%，临时正逆回购加减点不变（走廊 [1.20%, 1.90%]）"
+
+  - effective_date: "2026-11-02"
+    anchor_tool: "ON_OMO"
+    omo_7d_rate: 1.25
+    corridor_floor_bp: -20.0
+    corridor_ceiling_bp: 50.0
+    anchor_regime: "omo_on_corridor"
+    note: "《公开市场业务公告［2026］第13号（2026-10-30发布）》：每个工作日改发隔夜逆回购（固定利率、数量招标，1.25%），7天期转为多重价位中标仅在税期/月末开展；临时正/逆回购加减点锚定基准同步切换为隔夜利率（走廊 [1.05%, 1.75%]）"

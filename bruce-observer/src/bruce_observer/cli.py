@@ -1,0 +1,570 @@
+"""Bruce Observer CLI 入口（Typer + Rich）。"""
+
+from __future__ import annotations
+
+import sys
+import webbrowser
+from datetime import date
+from pathlib import Path
+
+import duckdb
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from bruce_observer import __version__
+from bruce_observer.adapters.base import SeriesProbeReport
+from bruce_observer.adapters.hithink_cli import HithinkCliAdapter
+from bruce_observer.adapters.hithink_rest import HithinkRestAdapter
+from bruce_observer.adapters.macro_public import sync_l1_public_macro
+from bruce_observer.adapters.structure_public import sync_l2_public_structure
+from bruce_observer.config import load_config
+from bruce_observer.db import BruceDB
+from bruce_observer.engines.l2_futures_basis import compute_l2_if_basis, sync_futures_if_data
+from bruce_observer.engines.l3_microstructure import compute_l3_market_microstructure
+from bruce_observer.engines.l3_options_pcr import compute_l3_options_pcr, sync_options_pcr_data
+from bruce_observer.engines.research import run_l89_empirical_validation
+from bruce_observer.reporting.html_dashboard import build_offline_dashboard
+
+app = typer.Typer(
+    name="bruce",
+    help="Bruce Observer — 三层资金追踪、市场状态体检与实证研究系统（状态描述 ≠ 择时指令）",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+@app.callback()
+def main() -> None:
+    """Bruce Observer 命令行工具（状态描述 ≠ 择时指令）。"""
+
+
+def _check_market_duckdb_readonly(market_db_path: Path) -> tuple[bool, str]:
+    """通过 DuckDB 只读模式验证上游 10 年全市场 A 股库连通性。"""
+    if not market_db_path.exists():
+        return False, f"文件不存在: {market_db_path}"
+    conn = None
+    try:
+        conn = duckdb.connect(":memory:")
+        escaped = str(market_db_path).replace("'", "''")
+        conn.execute(f"ATTACH '{escaped}' AS fuyao_raw (READ_ONLY)")
+        sym_count = conn.execute("SELECT COUNT(*) FROM fuyao_raw.v_symbol").fetchone()[0]
+        row_count, min_dt, max_dt = conn.execute(
+            "SELECT COUNT(*), MIN(date), MAX(date) FROM fuyao_raw.v_daily"
+        ).fetchone()
+        return (
+            True,
+            f"READ_ONLY 连通 | {sym_count:,} 只标的 | {row_count:,} 行 | {min_dt} ~ {max_dt}",
+        )
+    except Exception as exc:
+        return False, f"只读挂载失败: {type(exc).__name__}: {exc}"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _check_bruce_duckdb_status(bruce_db_path: Path) -> tuple[bool, str]:
+    """检查独立业务库路径及迁移状态。"""
+    parent = bruce_db_path.parent
+    if not bruce_db_path.exists():
+        writable = parent.exists() or parent.parent.exists()
+        return (
+            writable,
+            f"尚未初始化（将建于 {bruce_db_path}）",
+        )
+    conn = None
+    try:
+        conn = duckdb.connect(str(bruce_db_path), read_only=True)
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+            ).fetchall()
+        }
+        if "_schema_migrations" in tables:
+            versions = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT version FROM _schema_migrations ORDER BY version"
+                ).fetchall()
+            ]
+            return True, f"已就绪 | 已执行迁移: {', '.join(versions) or '无'}"
+        return True, f"库文件存在（{len(tables)} 张表，尚未记录迁移版本）"
+    except Exception as exc:
+        return False, f"检查失败: {type(exc).__name__}: {exc}"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.command("doctor")
+def doctor() -> None:
+    """运行环境、上游只读库、独立库与凭据安全自检（严禁输出任何密钥片段）。"""
+    cfg = load_config()
+    table = Table(
+        title=f"Bruce Observer v{__version__} 系统自检 (bruce doctor)",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    table.add_column("检查项", style="bold")
+    table.add_column("状态", justify="center")
+    table.add_column("详情")
+
+    all_ok = True
+
+    def add_row(name: str, ok: bool, detail: str) -> None:
+        nonlocal all_ok
+        if not ok:
+            all_ok = False
+        badge = "[bold green]PASS[/bold green]" if ok else "[bold red]FAIL[/bold red]"
+        table.add_row(name, badge, detail)
+
+    # 1. Python >= 3.11
+    py_ok = sys.version_info >= (3, 11)
+    add_row(
+        "Python 解释器",
+        py_ok,
+        f"{sys.version.split()[0]} ({sys.executable})",
+    )
+
+    # 2. Node 24 & hithink-finance CLI
+    cli_adapter = HithinkCliAdapter(cfg)
+    ver_res = cli_adapter.get_version()
+    cli_ok = ver_res.ok and bool(ver_res.stdout)
+    cli_detail = (
+        f"hithink-finance v{ver_res.stdout} ({cli_adapter.cli_path})"
+        if cli_ok
+        else f"执行失败 (code={ver_res.returncode}): {ver_res.stderr}"
+    )
+    add_row("Node 24 CLI", cli_ok, cli_detail)
+
+    # 3. 上游 market.duckdb 只读连通
+    mdb_ok, mdb_detail = _check_market_duckdb_readonly(cfg.market_duckdb_path)
+    add_row("上游 market.duckdb", mdb_ok, mdb_detail)
+
+    # 4. 独立业务库 bruce.duckdb
+    bdb_ok, bdb_detail = _check_bruce_duckdb_status(cfg.bruce_duckdb_path)
+    add_row("独立 bruce.duckdb", bdb_ok, bdb_detail)
+
+    # 5. credentials.env 权限与存在性（绝不输出任何 Key 片段）
+    cred = cfg.check_credentials_file()
+    cred_ok = cred.exists and cred.is_secure_mode and cred.key_present
+    if cred_ok:
+        cred_detail = f"权限 {cred.mode_octal} | API Key 已配置（已脱敏） | {cred.path}"
+    else:
+        cred_detail = f"{cred.error or '检查未通过'} | 权限 {cred.mode_octal or 'N/A'} | {cred.path}"
+    add_row("凭据安全 (0600)", cred_ok, cred_detail)
+
+    console.print(table)
+    console.print(
+        "[dim]免责声明：本系统仅提供市场状态描述与统计检验，状态描述 ≠ 择时指令，不构成投资建议。[/dim]"
+    )
+
+    if not all_ok:
+        raise typer.Exit(code=1)
+
+
+def _render_probe_reports_table(reports: list[SeriesProbeReport], title: str) -> None:
+    tbl = Table(title=title, show_header=True, header_style="bold cyan")
+    tbl.add_column("层级", justify="center")
+    tbl.add_column("序列 / 数据集", style="bold")
+    tbl.add_column("状态", justify="center")
+    tbl.add_column("抓取/落盘", justify="right")
+    tbl.add_column("数据区间")
+    tbl.add_column("耗时", justify="right")
+    tbl.add_column("数据源 / 错误说明")
+
+    for r in reports:
+        badge = "[bold green]PASS[/bold green]" if r.ok else "[bold red]FAIL[/bold red]"
+        dt_span = f"{r.min_date} ~ {r.max_date}" if r.min_date and r.max_date else "N/A"
+        info = r.source if r.ok else f"[red]{r.error or '采集失败'}[/red]"
+        tbl.add_row(
+            r.layer.upper(),
+            r.series_id,
+            badge,
+            f"{r.rows_fetched:,} / {r.rows_written:,}",
+            dt_span,
+            f"{r.elapsed_seconds:.2f}s",
+            info,
+        )
+    console.print(tbl)
+
+
+@app.command("probe")
+def probe(
+    layer: str = typer.Option(
+        "all",
+        "--layer",
+        "-l",
+        help="探测层级：l1 | l2 | all",
+    ),
+    write_db: bool = typer.Option(
+        True,
+        "--write-db/--no-write",
+        help="是否将探针拉取结果落盘至 bruce.duckdb 并记录 etl_runs",
+    ),
+) -> None:
+    """运行 Phase 2 公开免费数据源 Fail-Closed 连通性探针（单条失败不阻断其余序列）。"""
+    layer_norm = layer.strip().lower()
+    if layer_norm not in ("l1", "l2", "all"):
+        console.print(f"[bold red]不支持的层级: {layer}[/bold red]，可选：l1 / l2 / all")
+        raise typer.Exit(code=2)
+
+    cfg = load_config()
+    reports: list[SeriesProbeReport] = []
+    with BruceDB(cfg) as db:
+        if layer_norm in ("l1", "all"):
+            reports.extend(sync_l1_public_macro(db, cfg, write_db=write_db))
+        if layer_norm in ("l2", "all"):
+            reports.extend(sync_l2_public_structure(db, cfg, write_db=write_db))
+
+    _render_probe_reports_table(reports, f"Phase 2 公开数据源探针报告（write_db={write_db}）")
+    ok_cnt = sum(1 for r in reports if r.ok)
+    fail_cnt = len(reports) - ok_cnt
+    console.print(
+        f"[bold]汇总[/bold]：共 {len(reports)} 条序列 | [green]PASS {ok_cnt}[/green] | "
+        f"[yellow]FAIL(Fail-Closed 保留 NULL) {fail_cnt}[/yellow]"
+    )
+    if ok_cnt == 0:
+        raise typer.Exit(code=1)
+
+
+@app.command("sync")
+def sync(
+    scope: str = typer.Option(
+        ...,
+        "--scope",
+        "-s",
+        help="同步范围（支持逗号分隔）：l3 | futures | options | l1 | l2 | all",
+    ),
+    days: int = typer.Option(
+        120,
+        "--days",
+        "-d",
+        help="期货/期权回溯自然日天数",
+    ),
+    force_refresh: bool = typer.Option(
+        False,
+        "--force-refresh",
+        help="忽略本地 API 缓存强制重新请求",
+    ),
+) -> None:
+    """分层同步数据：l3 调同花顺 CLI；futures/options 走 HithinkRestAdapter；l1/l2 走公开免费源。"""
+    scopes = [part.strip().lower() for part in scope.split(",") if part.strip()]
+    valid_scopes = {"l3", "futures", "options", "l1", "l2", "all"}
+    invalid = [s for s in scopes if s not in valid_scopes]
+    if not scopes or invalid:
+        console.print(
+            f"[bold red]不支持的 scope: {', '.join(invalid)}[/bold red]，可选：l3 / futures / options / l1 / l2 / all"
+        )
+        raise typer.Exit(code=2)
+
+    if "all" in scopes:
+        scopes = ["l3", "futures", "options", "l1", "l2"]
+
+    cfg = load_config()
+    if "l3" in scopes:
+        console.print("[cyan]正在调用 hithink-finance data sync 更新上游本地 10Y A 股库...[/cyan]")
+        res = HithinkCliAdapter(cfg).data_sync()
+        if res.ok:
+            console.print(f"[bold green]L3 上游库同步完成[/bold green]\n{res.stdout}")
+        else:
+            console.print(f"[bold red]L3 上游库同步失败 (code={res.returncode})[/bold red]\n{res.stderr}")
+            raise typer.Exit(code=1)
+
+    if "futures" in scopes:
+        adapter = HithinkRestAdapter(cfg)
+        with BruceDB(cfg) as db:
+            fsum = sync_futures_if_data(db, adapter, cfg, days=days, force_refresh=force_refresh)
+        console.print(
+            f"[bold green]IF 期货与 000300.SH 同步完成[/bold green] | "
+            f"目录 {fsum.contracts_upserted:,} 条 | IF 合约 {fsum.if_contracts_synced} 只 | "
+            f"指数日线 {fsum.index_rows_upserted:,} 行 | 期货日线 {fsum.futures_daily_rows_upserted:,} 行 | "
+            f"基差快照 {fsum.basis_rows_upserted:,} 行 | 最新日期 {fsum.as_of_date}"
+        )
+        if fsum.failed_contracts:
+            console.print(f"[yellow]以下合约拉取失败（已按 Fail-Closed 跳过）: {', '.join(fsum.failed_contracts)}[/yellow]")
+
+    if "options" in scopes:
+        adapter = HithinkRestAdapter(cfg)
+        with BruceDB(cfg) as db:
+            osum = sync_options_pcr_data(db, adapter, cfg, days=days, force_refresh=force_refresh)
+        cov_pct = (
+            (osum.active_contracts_fetched / osum.active_contracts_targeted * 100.0)
+            if osum.active_contracts_targeted > 0
+            else 0.0
+        )
+        console.print(
+            f"[bold green]300/500 期权量仓同步完成[/bold green] | "
+            f"品种: {', '.join(osum.varieties)} | 合约目录 {osum.contracts_upserted:,} 条 "
+            f"（detail 兜底 {osum.detail_api_fallbacks} 次） | "
+            f"活跃合约拉取 {osum.active_contracts_fetched}/{osum.active_contracts_targeted} ({cov_pct:.1f}%) | "
+            f"日线 {osum.daily_rows_upserted:,} 行 | 最新日期 {osum.as_of_date}"
+        )
+        if osum.failed_contracts:
+            console.print(
+                f"[yellow]以下 {len(osum.failed_contracts)} 只期权合约拉取失败（已按 Fail-Closed 跳过）: "
+                f"{', '.join(osum.failed_contracts[:10])}[/yellow]"
+            )
+
+    if "l1" in scopes:
+        with BruceDB(cfg) as db:
+            l1_reports = sync_l1_public_macro(db, cfg, write_db=True)
+        _render_probe_reports_table(l1_reports, "L1 环境层公开宏观数据源同步结果")
+
+    if "l2" in scopes:
+        with BruceDB(cfg) as db:
+            l2_reports = sync_l2_public_structure(db, cfg, write_db=True)
+        _render_probe_reports_table(l2_reports, "L2 结构层公开数据源同步结果")
+
+
+@app.command("calc")
+def calc(
+    layer: str = typer.Option(
+        "l3",
+        "--layer",
+        "-l",
+        help="计算层级：l3 | l2 | l1 | all",
+    ),
+) -> None:
+    """从本地原始表与只读挂载的 fuyao_raw 计算派生指标表。"""
+    layer_norm = layer.strip().lower()
+    if layer_norm not in ("l1", "l2", "l3", "all"):
+        console.print(f"[bold red]不支持的层级: {layer}[/bold red]，可选值：l1 / l2 / l3 / all")
+        raise typer.Exit(code=2)
+
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        if layer_norm in ("l3", "all"):
+            summary = compute_l3_market_microstructure(db, cfg)
+            console.print(
+                f"[bold green]L3 微观结构计算完成[/bold green] | "
+                f"落盘 {summary.rows_written:,} 行（口径: {', '.join(summary.universes)}） | "
+                f"区间: {summary.min_date} ~ {summary.max_date} | "
+                f"TRIN 零分母 N/A 日数: {summary.zero_denom_days} | "
+                f"耗时: {summary.elapsed_seconds:.2f}s"
+            )
+            latest = db.conn.execute(
+                """
+                SELECT trade_date, universe, n_total, breadth, amount_price_spread,
+                       trin, trin_status, vol_ratio_20d, breadth_spread_trin_regime
+                FROM calc_l3_market_daily
+                WHERE trade_date = (SELECT MAX(trade_date) FROM calc_l3_market_daily)
+                ORDER BY universe
+                """
+            ).fetchall()
+            if latest:
+                tbl = Table(title="最新交易日 L3 波动层微观结构（广度+额价差+TRIN 合并为 1 维）")
+                tbl.add_column("日期")
+                tbl.add_column("口径")
+                tbl.add_column("有效家数", justify="right")
+                tbl.add_column("广度", justify="right")
+                tbl.add_column("额价差", justify="right")
+                tbl.add_column("TRIN", justify="right")
+                tbl.add_column("20日量比", justify="right")
+                tbl.add_column("单维结构状态")
+                for row in latest:
+                    dt, univ, n_tot, br, sp, tr, tr_st, vr20, reg = row
+                    tr_txt = f"{tr:.3f}" if tr is not None else "N/A"
+                    vr_txt = f"{vr20:.2f}x" if vr20 is not None else "N/A"
+                    tbl.add_row(
+                        str(dt),
+                        univ,
+                        f"{n_tot:,}",
+                        f"{br * 100:.1f}%" if br is not None else "N/A",
+                        f"{sp * 100:+.2f}pp" if sp is not None else "N/A",
+                        tr_txt,
+                        vr_txt,
+                        reg or "N/A",
+                    )
+                console.print(tbl)
+
+            # 若已同步期权原始数据，同步计算 300/500 隔离的期权 PCR
+            raw_opt_count = db.conn.execute("SELECT COUNT(*) FROM raw_options_daily").fetchone()[0]
+            if raw_opt_count > 0:
+                psum = compute_l3_options_pcr(db, cfg)
+                console.print(
+                    f"[bold green]L3 指标五（300/500 期权 PCR）计算完成[/bold green] | "
+                    f"落盘 {psum.rows_written:,} 行（品种: {', '.join(psum.varieties)}） | "
+                    f"区间: {psum.min_date} ~ {psum.max_date} | 低覆盖率告警行数: {psum.low_coverage_rows}"
+                )
+                latest_pcr = db.conn.execute(
+                    """
+                    SELECT trade_date, variety_code, underlying_group,
+                           active_contracts_fetched, active_contracts_total, coverage_ratio,
+                           volume_pcr, volume_pcr_ma5, oi_pcr, oi_pcr_ma5, is_expiry_week
+                    FROM calc_l3_options_pcr_daily
+                    WHERE (variety_code, trade_date) IN (
+                        SELECT variety_code, MAX(trade_date)
+                        FROM calc_l3_options_pcr_daily
+                        GROUP BY variety_code
+                    )
+                    ORDER BY underlying_group, variety_code
+                    """
+                ).fetchall()
+                if latest_pcr:
+                    tbl_pcr = Table(title="最新交易日期权 PCR（300 vs 500 严格隔离 | Volume vs OI 严格隔离）")
+                    tbl_pcr.add_column("日期")
+                    tbl_pcr.add_column("品种")
+                    tbl_pcr.add_column("标的组")
+                    tbl_pcr.add_column("合约覆盖率", justify="right")
+                    tbl_pcr.add_column("Vol PCR", justify="right")
+                    tbl_pcr.add_column("Vol MA5", justify="right")
+                    tbl_pcr.add_column("OI PCR", justify="right")
+                    tbl_pcr.add_column("OI MA5", justify="right")
+                    tbl_pcr.add_column("交割周")
+                    for r in latest_pcr:
+                        dt, vc, grp, f_n, t_n, cov, vpcr, vma5, opcr, oma5, exp_w = r
+                        tbl_pcr.add_row(
+                            str(dt),
+                            vc,
+                            grp,
+                            f"{f_n}/{t_n} ({cov * 100:.1f}%)",
+                            f"{vpcr:.3f}" if vpcr is not None else "N/A",
+                            f"{vma5:.3f}" if vma5 is not None else "N/A",
+                            f"{opcr:.3f}" if opcr is not None else "N/A",
+                            f"{oma5:.3f}" if oma5 is not None else "N/A",
+                            "是(注意噪声)" if exp_w else "否",
+                        )
+                    console.print(tbl_pcr)
+
+        if layer_norm in ("l2", "all"):
+            bsum = compute_l2_if_basis(db, cfg)
+            console.print(
+                f"[bold green]L2 验证一（IF 年化基差率，贴水为正）计算完成[/bold green] | "
+                f"落盘 {bsum.rows_written:,} 行（覆盖 {bsum.contracts_covered} 只 IF 合约） | "
+                f"区间: {bsum.min_date} ~ {bsum.max_date}"
+            )
+            latest_if = db.conn.execute(
+                """
+                SELECT trade_date, thscode, contract_role, spot_close, futures_close,
+                       dte_calendar_days, raw_discount_rate, annualized_discount_rate,
+                       is_dividend_season, is_near_expiry, data_quality_note
+                FROM calc_l2_if_basis_daily
+                WHERE trade_date = (SELECT MAX(trade_date) FROM calc_l2_if_basis_daily)
+                ORDER BY dte_calendar_days ASC
+                """
+            ).fetchall()
+            if latest_if:
+                tbl_if = Table(title="最新交易日 IF 股指期货年化基差率（贴水为正，来源：同花顺金融数据 API）")
+                tbl_if.add_column("日期")
+                tbl_if.add_column("合约")
+                tbl_if.add_column("角色")
+                tbl_if.add_column("现货(000300)", justify="right")
+                tbl_if.add_column("期货收盘", justify="right")
+                tbl_if.add_column("DTE", justify="right")
+                tbl_if.add_column("贴水率", justify="right")
+                tbl_if.add_column("年化基差率", justify="right")
+                tbl_if.add_column("风险标注")
+                for r in latest_if:
+                    dt, code, role, s_px, f_px, dte, raw_d, ann_d, div_f, near_f, note = r
+                    raw_txt = f"{raw_d * 100:+.2f}%" if raw_d is not None else "N/A"
+                    ann_txt = f"{ann_d * 100:+.2f}%" if ann_d is not None else "N/A"
+                    flags = []
+                    if div_f:
+                        flags.append("5-8月分红期")
+                    if near_f:
+                        flags.append("临近交割")
+                    tbl_if.add_row(
+                        str(dt),
+                        code,
+                        role,
+                        f"{s_px:.2f}",
+                        f"{f_px:.2f}",
+                        f"{dte}d" if dte is not None else "N/A",
+                        raw_txt,
+                        ann_txt,
+                        " / ".join(flags) if flags else "正常",
+                    )
+                console.print(tbl_if)
+            else:
+                console.print("[yellow]尚未同步 IF 期货原始数据，请先运行 `bruce sync --scope futures`。[/yellow]")
+        if layer_norm in ("l1", "all"):
+            console.print("[yellow]L1 环境层计算将在 Phase 2（公开宏观数据源接入后）启用。[/yellow]")
+
+
+@app.command("verify-l89")
+def verify_l89(
+    universe: str = typer.Option(
+        "sh_sz",
+        "--universe",
+        "-u",
+        help="实证口径：sh_sz（沪深 10 年可比）或 all_a（含北交所）",
+    ),
+) -> None:
+    """执行 L89 额价差假说与 TRIN 共线性十年实证校验并导出报告。"""
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        res = run_l89_empirical_validation(db, cfg, universe=universe)
+
+    tbl = Table(title=f"L89 额价差十年实证摘要（口径: {res.universe}）")
+    tbl.add_column("检验维度", style="bold")
+    tbl.add_column("实证结果")
+    tbl.add_row("样本区间", f"{res.min_date} ~ {res.max_date}（{res.sample_days:,} 个交易日）")
+    tbl.add_row(
+        "额价差分位 (P5 / P50 / P95)",
+        f"{res.quantiles['P5']*100:+.2f}pp / {res.quantiles['P50']*100:+.2f}pp / {res.quantiles['P95']*100:+.2f}pp",
+    )
+    tbl.add_row(
+        "Bottom 5%（极端负额价差）",
+        f"大盘前10%涨比 {res.bottom5_summary['large_up_ratio']*100:.1f}% (均涨 {res.bottom5_summary['large_avg_ret']*100:+.2f}%) vs "
+        f"中小盘后70%涨比 {res.bottom5_summary['small_up_ratio']*100:.1f}% (均涨 {res.bottom5_summary['small_avg_ret']*100:+.2f}%)",
+    )
+    tbl.add_row(
+        "Top 5%（极端正额价差）",
+        f"大盘前10%涨比 {res.top5_summary['large_up_ratio']*100:.1f}% (均涨 {res.top5_summary['large_avg_ret']*100:+.2f}%) vs "
+        f"中小盘后70%涨比 {res.top5_summary['small_up_ratio']*100:.1f}% (均涨 {res.top5_summary['small_avg_ret']*100:+.2f}%)",
+    )
+    tbl.add_row(
+        "共线性一致率 (Spread>0 <=> TRIN<1)",
+        f"去平盘 {res.collinearity_ex_flat_match_rate*100:.2f}% | 含平盘 {res.collinearity_raw_match_rate*100:.2f}% | Spearman = {res.spearman_spread_vs_trin:.4f}",
+    )
+    tbl.add_row("报告路径", str(res.report_path))
+    tbl.add_row("极端日 CSV", str(res.csv_path))
+    console.print(tbl)
+    console.print(f"\n[bold cyan]实证结论：[/bold cyan]{res.verdict}")
+    console.print("[dim]免责声明：历史统计检验结果不构成投资建议，状态描述 ≠ 择时指令。[/dim]")
+
+
+@app.command("report")
+def report(
+    report_date: str | None = typer.Option(
+        None,
+        "--date",
+        help="报告截点日期（YYYY-MM-DD，默认取各表最新交易日）",
+    ),
+    open_browser: bool = typer.Option(
+        False,
+        "--open",
+        help="生成后使用系统默认浏览器打开离线 HTML 看板",
+    ),
+) -> None:
+    """生成零外部 CDN 依赖的单文件离线 HTML 看板至 output/reports/。"""
+    parsed_date: date | None = None
+    if report_date:
+        try:
+            parsed_date = date.fromisoformat(report_date.strip())
+        except ValueError:
+            console.print(f"[bold red]无效日期格式: {report_date}[/bold red]，请使用 YYYY-MM-DD")
+            raise typer.Exit(code=2)
+
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        res = build_offline_dashboard(db, cfg, report_date=parsed_date)
+
+    console.print(
+        f"[bold green]离线 HTML 看板已生成[/bold green] | "
+        f"文件: {res.output_path} | 大小: {res.size_bytes / 1024:.1f} KB | "
+        f"截点: L3={res.l3_as_of} / IF={res.if_as_of} / PCR={res.pcr_as_of}"
+    )
+    console.print("[dim]安全与合规校验已通过：零外部 CDN、零密钥泄露、已标注同花顺金融数据 API 与非投资建议声明。[/dim]")
+
+    if open_browser:
+        try:
+            webbrowser.open(res.output_path.as_uri())
+        except Exception as exc:
+            console.print(f"[yellow]自动打开浏览器失败（可直接双击 HTML 查看）: {exc}[/yellow]")
+
+
+if __name__ == "__main__":
+    app()

@@ -1,0 +1,29 @@
+# Upstream read-only repository (kept completely isolated)
+Financial-API/
+
+# Virtual environments
+.venv/
+venv/
+
+# Runtime databases, caches and generated reports (never commit)
+*.duckdb
+*.duckdb.*
+bruce-observer/data/
+bruce-observer/output/
+
+# Secrets / credentials (strictly forbidden in git)
+.env
+.env.*
+*credentials*
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# OS files
+.DS_Store

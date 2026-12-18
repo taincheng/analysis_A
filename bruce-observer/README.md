@@ -1,0 +1,76 @@
+# Bruce Observer（布鲁斯观察法量化追踪系统）
+
+基于 [布鲁斯观察法_方法论整理.md](file:///Volumes/External/code/analysis_A/布鲁斯观察法_方法论整理.md) 与同花顺 [Financial-API](file:///Volumes/External/code/analysis_A/Financial-API) 构建的**三层资金追踪、市场状态体检与实证研究系统**。
+
+> **核心纪律**：**状态描述 ≠ 择时指令**。本系统不预测点位、不对结构层打分、不构成任何投资建议。
+
+---
+
+## 当前工程进展（截至 `2026-12-18`）
+
+| 阶段 | 切片 | 状态 | 核心交付与验收 |
+| :--- | :--- | :---: | :--- |
+| **Phase 1 MVP** | Slice 1.1 ~ 1.6 | **已完成** | 工程脚手架 + 双库只读隔离 + 10 年 L3 微观结构（4,854 行 / 1.6s）+ L89 十年实证报告 + IF 年化基差率（贴水为正）+ 300/500 期权双口径 PCR（530/530 100% 覆盖）+ 零 CDN 单文件离线 HTML 看板 |
+| **Phase 2 全框架** | **Slice 2.1** | **已完成** | `002_l1_l2_schema.sql` 迁移 + L1/L2 公开免费数据源适配器 + 人行官网 OMO 每日净投放直连解析（**19 / 19 序列实盘 PASS**，Fail-Closed 隔离）+ 2020–2026 央行政策利率锚版本表 [policy_rate_anchors.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/policy_rate_anchors.yaml) |
+| **Phase 2 全框架** | Slice 2.2 ~ 2.4 | **待开发** | L1 环境层定性引擎 → L2 三锚+三验证管线与双因子 ERP 拆解 → L2 禁打分体检表、四句话自动失效状态机与三层看板升级 |
+| **Phase 3 实证与自动化** | Slice 3.1 ~ 3.3 | **待开发** | 19 只宽基 ETF 池标定 → 10 年多层级前瞻回测 → 分级定时调度 |
+
+> **测试回归**：`.venv/bin/pytest -v` **25 / 25 PASS**；上游 `Financial-API/` 保持零修改。
+
+---
+
+## 文档导航
+
+1. **架构、完整 DDL 与 14 指标契约**：[docs/ARCHITECTURE.md](file:///Volumes/External/code/analysis_A/bruce-observer/docs/ARCHITECTURE.md)
+2. **分阶段垂直切片计划、验收清单与实盘避坑备忘**：[docs/IMPLEMENTATION_PLAN.md](file:///Volumes/External/code/analysis_A/bruce-observer/docs/IMPLEMENTATION_PLAN.md)
+3. **央行政策利率锚与走廊版本表（2020–2026）**：[config/policy_rate_anchors.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/policy_rate_anchors.yaml)
+
+---
+
+## 常用 CLI 命令
+
+```bash
+cd /Volumes/External/code/analysis_A/bruce-observer
+
+# 1. 环境、只读库、迁移与凭据安全自检（零密钥泄露）
+.venv/bin/bruce doctor
+
+# 2. 同步数据（支持 l3 / futures / options / l1 / l2 / all，逗号分隔）
+.venv/bin/bruce sync --scope futures,options --days 30
+.venv/bin/bruce sync --scope l1,l2
+
+# 3. 公开免费数据源 Fail-Closed 连通性探针（含人行 OMO / CFETS / 中债 / 新浪 / 东财数据中心 / 上深交所）
+.venv/bin/bruce probe --layer all
+
+# 4. 重算派生表（L3 微观+PCR、L2 IF 年化基差率）
+.venv/bin/bruce calc --layer l3
+.venv/bin/bruce calc --layer l2
+
+# 5. 运行 L89 额价差十年实证校验（导出 output/research/l89_validation_report.md）
+.venv/bin/bruce verify-l89 --universe sh_sz
+
+# 6. 生成单文件离线 HTML 看板（零外部 CDN、零密钥泄露）
+.venv/bin/bruce report --open
+
+# 7. 运行全套单元测试
+.venv/bin/pytest -v
+```
+
+---
+
+## 当前本地已就绪环境
+
+* **工作区根目录**：`/Volumes/External/code/analysis_A`（`Financial-API/` 保持只读不修改）
+* **同花顺本地 10 年全市场 DuckDB**（仅做 `ATTACH ... (READ_ONLY)`）：
+  `/Users/zhangtc/Library/Application Support/hithink-finance/data/market.duckdb`（5,582 只 A 股，10,461,025 行，2016-12-19 ~ 2026-12-17）
+* **同花顺 REST API 凭据**（权限 `0600`，严禁打印或提交）：
+  `/Users/zhangtc/Library/Application Support/hithink-finance/credentials.env`
+* **同花顺 Node 24 CLI**：`/Users/zhangtc/.nvm/versions/node/v24.22.2/bin/hithink-finance`（v0.2.10）
+* **Python 3.11 & 独立虚拟环境**：`bruce-observer/.venv`（CPython 3.11.15，`akshare==1.20.81`，`duckdb==2.0.1`）
+
+---
+
+## 新会话衔接指令
+
+* **继续落地 Phase 2（Slice 2.2 ~ 2.4）**：
+  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md` 和 `bruce-observer/config/policy_rate_anchors.yaml`，按切片顺序继续落地 Phase 2 的 Slice 2.2（L1 环境层引擎）、Slice 2.3（L2 三锚+三验证管线）与 Slice 2.4（L2 禁打分体检表、四句话自动失效状态机与三层看板升级），每完成一片跑通对应单测与实盘验收。

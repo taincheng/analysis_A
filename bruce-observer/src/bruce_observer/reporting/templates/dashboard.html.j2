@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bruce Observer 市场状态追踪看板 · {{ report_date }}</title>
+  <style>
+    :root {
+      --bg: #f6f5f0;
+      --surface: #ffffff;
+      --surface-muted: #f2f0ea;
+      --ink: #181a1f;
+      --ink-secondary: #525866;
+      --ink-muted: #7a7d85;
+      --border: #e3e0d7;
+      --red: #c23b2b;
+      --red-bg: #fdf1ef;
+      --amber: #a86b15;
+      --amber-bg: #fdf7eb;
+      --blue: #1f5ea8;
+      --blue-bg: #eef4fb;
+      --green: #1c7c54;
+      --green-bg: #edf7f2;
+      --gray-bg: #f1f2f4;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    .num { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .container { max-width: 1240px; margin: 0 auto; padding: 20px 20px 48px; }
+
+    /* Top Bar */
+    .topbar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 22px;
+      margin-bottom: 18px;
+      box-shadow: 0 1px 2px rgba(24, 26, 31, 0.03);
+    }
+    .topbar-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .brand-title {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand-sub {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--ink-secondary);
+    }
+    .meta-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: var(--surface-muted);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+    }
+    .pill strong { color: var(--ink); font-weight: 600; }
+    .disclaimer-bar {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--amber-bg);
+      border: 1px solid #eed9b0;
+      color: #7c4d0d;
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    /* Section Headers */
+    .section { margin-top: 24px; }
+    .section-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 12px;
+      padding-bottom: 6px;
+      border-bottom: 2px solid var(--ink);
+    }
+    .section-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .section-tag {
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    /* Cards & Grids */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .grid-l3-vol { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; }
+    @media (max-width: 960px) {
+      .grid-3, .grid-2, .grid-l3-vol { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: 0 1px 2px rgba(24, 26, 31, 0.025);
+    }
+    .card-muted {
+      background: #f9f8f5;
+      border: 1px dashed #d5d2c8;
+      color: var(--ink-muted);
+    }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .card-title { margin: 0; font-size: 14.5px; font-weight: 700; color: var(--ink); }
+    .card-muted .card-title { color: var(--ink-secondary); }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-high { background: var(--red-bg); color: var(--red); border: 1px solid #f0c9c4; }
+    .badge-neutral { background: var(--amber-bg); color: var(--amber); border: 1px solid #ebd7ad; }
+    .badge-low { background: var(--blue-bg); color: var(--blue); border: 1px solid #c6daf2; }
+    .badge-ok { background: var(--green-bg); color: var(--green); border: 1px solid #bfe3d2; }
+    .badge-na { background: var(--gray-bg); color: var(--ink-muted); border: 1px solid #dde0e5; }
+    .badge-dim { background: #181a1f; color: #ffffff; font-size: 11.5px; }
+
+    /* KPI Row */
+    .kpi-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .kpi-box {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+    }
+    .kpi-label { font-size: 11.5px; color: var(--ink-secondary); }
+    .kpi-val { font-size: 18px; font-weight: 700; margin-top: 2px; color: var(--ink); }
+    .kpi-sub { font-size: 11px; color: var(--ink-muted); margin-top: 2px; }
+
+    /* Tables */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      padding: 9px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th {
+      background: var(--surface-muted);
+      font-weight: 600;
+      color: var(--ink-secondary);
+      font-size: 12px;
+    }
+    td.num-col, th.num-col { text-align: right; }
+    tr.row-pending td { color: var(--ink-muted); background: #faf9f6; }
+
+    /* Four-sentence audit box */
+    .audit-box {
+      margin-top: 14px;
+      padding: 13px 16px;
+      background: #f8f9fb;
+      border-left: 4px solid var(--blue);
+      border-top: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .audit-box h4 { margin: 0 0 8px; font-size: 13.5px; color: var(--ink); }
+    .audit-box ol { margin: 0; padding-left: 20px; }
+    .audit-box li { margin-bottom: 4px; }
+
+    /* Charts & Tabs */
+    .chart-svg { width: 100%; height: auto; display: block; }
+    .tab-group { display: inline-flex; gap: 4px; background: var(--surface-muted); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .tab-btn {
+      border: 0;
+      background: transparent;
+      padding: 4px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      cursor: pointer;
+    }
+    .tab-btn.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+    .univ-panel { display: none; }
+    .univ-panel.active { display: block; }
+
+    /* Collapsible L89 */
+    details.research-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+    }
+    details.research-panel summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--ink);
+      list-style: none;
+    }
+    details.research-panel summary::-webkit-details-marker { display: none; }
+    details.research-panel summary::before {
+      content: "▸ ";
+      color: var(--blue);
+    }
+    details.research-panel[open] summary::before { content: "▾ "; }
+
+    .footer {
+      margin-top: 30px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <!-- 顶栏全局元信息 -->
+  <header class="topbar">
+    <div class="topbar-head">
+      <div>
+        <h1 class="brand-title">Bruce Observer · 布鲁斯观察法量化追踪看板</h1>
+        <p class="brand-sub">三层资金追踪、市场状态体检与实证研究系统（Phase 1 MVP · 零外部依赖单文件离线版）</p>
+      </div>
+      <div class="pill"><strong>版本</strong> v{{ version }}</div>
+    </div>
+    <div class="meta-pills">
+      <span class="pill"><strong>数据来源</strong> 同花顺金融数据 API</span>
+      <span class="pill"><strong>报告截点</strong> <span class="num">{{ report_date }}</span></span>
+      <span class="pill"><strong>L3 微观截点</strong> <span class="num">{{ l3_as_of }}</span>（后复权）</span>
+      <span class="pill"><strong>IF 基差截点</strong> <span class="num">{{ if_as_of }}</span>（不复权）</span>
+      <span class="pill"><strong>期权 PCR 截点</strong> <span class="num">{{ pcr_as_of }}</span></span>
+      <span class="pill"><strong>生成时间</strong> <span class="num">{{ generated_at }}</span></span>
+    </div>
+    <div class="disclaimer-bar">
+      核心纪律：状态描述 ≠ 择时指令。本系统仅呈现客观市场状态枚举、分布分位与统计切片，严禁对结构层打分，不预测点位，不构成任何投资建议。
+    </div>
+  </header>
+
+  <!-- 第一层：环境层（Phase 2 待接入） -->
+  <section class="section">
+    <div class="section-header">
+      <h2 class="section-title">第一层：环境层（慢变量 · 季度至跨年）</h2>
+      <span class="section-tag">周频更新 · Phase 1 占位，Phase 2 接入公开宏观免费源</span>
+    </div>
+    <div class="grid-3">
+      <div class="card card-muted">
+        <div class="card-head">
+          <h3 class="card-title">估值 × 利率</h3>
+          <span class="badge badge-na">N/A（Phase 2 待接入）</span>
+        </div>
+        <p style="margin:0;font-size:12.5px;">沪深 300 近 5Y/10Y PE 滚动分位 × 10Y 国债收益率 60D/120D 趋势方向联合定性。</p>
+      </div>
+      <div class="card card-muted">
+        <div class="card-head">
+          <h3 class="card-title">DR007 vs 政策锚走廊</h3>
+          <span class="badge badge-na">N/A（Phase 2 待接入）</span>
+        </div>
+        <p style="margin:0;font-size:12.5px;">挂接 7D OMO 政策利率版本表与临时正逆回购走廊（-20bp / +50bp）及 1Y AAA NCD。</p>
+      </div>
+      <div class="card card-muted">
+        <div class="card-head">
+          <h3 class="card-title">中美利差 &amp; 汇率范式</h3>
+          <span class="badge badge-na">N/A（Phase 2 待接入）</span>
+        </div>
+        <p style="margin:0;font-size:12.5px;">CN10Y − US10Y、USDCNH 与 CNH HIBOR 异动检测（内建 2025-04 顺差结汇范式提醒）。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 第二层：结构层（禁打分体检表） -->
+  <section class="section">
+    <div class="section-header">
+      <h2 class="section-title">第二层：结构层（中变量 · 2–6 个月 · 严禁打分体检表）</h2>
+      <span class="section-tag">
+        覆盖率：<strong class="num">{{ valid_count }} / 6</strong> ·
+        横截面跨度：<strong class="num">0 天</strong>（仅验证一已接入） ·
+        一致性状态：<span class="badge badge-neutral">{{ consensus_status }}</span>
+      </span>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:26%;">观察点（3 锚 + 3 验证）</th>
+            <th style="width:12%;">区间枚举</th>
+            <th>一句话依据（严禁打分汇总）</th>
+            <th style="width:13%;">数据截点日期</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in checkup_items %}
+          <tr class="{{ 'row-pending' if item.phase_pending else '' }}">
+            <td><strong>【{{ item.role }}】</strong> {{ item.name }}</td>
+            <td>
+              {% if item.rating == '偏高' %}
+                <span class="badge badge-high">偏高</span>
+              {% elif item.rating == '中性' %}
+                <span class="badge badge-neutral">中性</span>
+              {% elif item.rating == '偏低' %}
+                <span class="badge badge-low">偏低</span>
+              {% else %}
+                <span class="badge badge-na">N/A</span>
+              {% endif %}
+            </td>
+            <td>{{ item.summary }}</td>
+            <td class="num">{{ item.as_of_date }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      <!-- IF 年化基差率详情与走势 -->
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+        <div class="card-head">
+          <h3 class="card-title">【验证一】IF 沪深 300 股指期货年化基差率详情（公式：(S − F)/S × 365/DTE，贴水为正）</h3>
+          <span class="badge badge-ok">Phase 1 已就绪 · 来源：同花顺金融数据 API</span>
+        </div>
+        {% if latest_if_rows %}
+        <table style="margin-bottom:12px;">
+          <thead>
+            <tr>
+              <th>合约代码</th>
+              <th>角色</th>
+              <th class="num-col">沪深300现货</th>
+              <th class="num-col">期货收盘</th>
+              <th class="num-col">剩余自然日 DTE</th>
+              <th class="num-col">贴水率 (S−F)/S</th>
+              <th class="num-col">年化基差率</th>
+              <th>质量与风险标注</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in latest_if_rows %}
+            <tr>
+              <td class="num"><strong>{{ r.thscode }}</strong></td>
+              <td class="num">{{ r.contract_role }}</td>
+              <td class="num num-col">{{ "%.2f"|format(r.spot_close) }}</td>
+              <td class="num num-col">{{ "%.2f"|format(r.futures_close) }}</td>
+              <td class="num num-col">{{ r.dte_calendar_days }}d</td>
+              <td class="num num-col">{{ "%+.2f%%"|format(r.raw_discount_rate * 100) if r.raw_discount_rate is not none else "N/A" }}</td>
+              <td class="num num-col"><strong>{{ "%+.2f%%"|format(r.annualized_discount_rate * 100) if r.annualized_discount_rate is not none else "N/A" }}</strong></td>
+              <td>
+                {% if r.is_dividend_season %}<span class="badge badge-neutral">5-8月分红期</span> {% endif %}
+                {% if r.is_near_expiry %}<span class="badge badge-high">临近交割(DTE≤5)</span> {% endif %}
+                {% if not r.is_dividend_season and not r.is_near_expiry %}<span class="badge badge-ok">正常观测</span>{% endif %}
+                {% if r.data_quality_note %}<span style="color:var(--ink-muted);font-size:11.5px;margin-left:4px;">{{ r.data_quality_note }}</span>{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+        {{ if_basis_svg | safe }}
+      </div>
+
+      <!-- 底部固定四句话标准审计区块 -->
+      <div class="audit-box">
+        <h4>四句话标准审计记录区块（Phase 1 门禁状态 · 覆盖率 &lt; 4/6 强制仅观察）</h4>
+        <ol>
+          <li><strong>【状态】</strong>：当前为 <strong>{{ consensus_status }}</strong>（有效项 {{ valid_count }}/6，未达 4/6 判定门槛，严禁下中期方向性结论）。</li>
+          <li><strong>【期限】</strong>：中期观察窗口 2–3 个月（最长半年，待 Phase 2 补齐三锚与其余两项验证后正式签发审计记录）。</li>
+          <li><strong>【依据】</strong>：仅【验证一】IF 年化基差率已接入实盘数据（截点 {{ if_as_of }}），其余 5 项均如实标注 <code>N/A（Phase 2 待接入）</code>，无填充、无打分。</li>
+          <li><strong>【失效条件】</strong>：当 Phase 2 补齐 6 项数据且覆盖率达到 ≥ 4/6 并出现 ≥ 4 项同向（或任一已评项因截面更新发生评级跳变）时，本观察记录自动失效并重做。</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- 第三层：波动层（Phase 1 全量就绪） -->
+  <section class="section">
+    <div class="section-header">
+      <h2 class="section-title">第三层：波动层（快变量 · 数日至两周 · Phase 1 全量就绪）</h2>
+      <div class="tab-group" role="tablist" aria-label="L3 全市场口径切换">
+        <button class="tab-btn active" data-univ="sh_sz" onclick="switchUniv('sh_sz')">沪深 10 年可比 (sh_sz)</button>
+        <button class="tab-btn" data-univ="all_a" onclick="switchUniv('all_a')">全 A 含北交所 (all_a)</button>
+      </div>
+    </div>
+
+    {% for univ_key in ['sh_sz', 'all_a'] %}
+    {% set panel = l3_panels[univ_key] %}
+    <div id="panel-{{ univ_key }}" class="univ-panel {{ 'active' if univ_key == 'sh_sz' else '' }}">
+      <!-- 独立维度 #1：广度 + 额价差 + TRIN 合并卡片 -->
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-head">
+          <h3 class="card-title">价格-资金结构：广度 + 额价差 + 阿姆士 (TRIN)</h3>
+          <span class="badge badge-dim">合并计 1 个独立维度 · 严禁重复计数</span>
+        </div>
+        {% if panel.latest %}
+        <div class="kpi-row">
+          <div class="kpi-box">
+            <div class="kpi-label">单维合并状态（{{ panel.latest.trade_date }}）</div>
+            <div class="kpi-val" style="font-size:15.5px;">{{ panel.latest.regime }}</div>
+            <div class="kpi-sub">有效 {{ panel.latest.n_total }} 家（涨 {{ panel.latest.n_up }} / 跌 {{ panel.latest.n_down }} / 平 {{ panel.latest.n_flat }}）</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">广度 (Breadth)</div>
+            <div class="kpi-val num">{{ panel.latest.breadth_pct }}</div>
+            <div class="kpi-sub">&gt;80% 普涨 · &lt;20% 普跌</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">额价差 (Spread)</div>
+            <div class="kpi-val num" style="color: {{ 'var(--red)' if panel.latest.spread_positive else 'var(--blue)' }};">{{ panel.latest.spread_pp }}</div>
+            <div class="kpi-sub">大正数=大票吸金/假红 · 负=小票偏强</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">阿姆士 (TRIN)</div>
+            <div class="kpi-val num">{{ panel.latest.trin }}</div>
+            <div class="kpi-sub">&lt;1 上涨侧吸金 · &gt;1 下跌侧占额（状态: {{ panel.latest.trin_status }}）</div>
+          </div>
+        </div>
+        {% endif %}
+        {{ panel.breadth_spread_svg | safe }}
+      </div>
+
+      <!-- 独立维度 #2：成交额量比与放量×广度四象限 -->
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-head">
+          <h3 class="card-title">成交额量比（5 / 20 / 60 日固定滚动窗口）与「放量 × 广度」解构</h3>
+          <span class="badge badge-dim">独立维度 #2 · 放量不含方向</span>
+        </div>
+        {% if panel.latest %}
+        <div class="kpi-row">
+          <div class="kpi-box">
+            <div class="kpi-label">当日成交额（{{ panel.label }}）</div>
+            <div class="kpi-val num">{{ "%.1f"|format(panel.latest.total_amount_yi) }} 亿</div>
+            <div class="kpi-sub">不可跨年直接比绝对额，应看滚动量比</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">5 日 / 20 日 / 60 日量比</div>
+            <div class="kpi-val num" style="font-size:16px;">{{ panel.latest.vol_ratio_5d }} / {{ panel.latest.vol_ratio_20d }} / {{ panel.latest.vol_ratio_60d }}</div>
+            <div class="kpi-sub">&gt;1.0x 放量分歧加大 · &lt;1.0x 缩量</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">当前「放量 × 广度」象限</div>
+            <div class="kpi-val" style="font-size:14.5px;">{{ panel.latest.quadrant }}</div>
+            <div class="kpi-sub">以 20 日量比 1.0x 与广度 50% 划分</div>
+          </div>
+        </div>
+        {% endif %}
+        <div class="grid-l3-vol">
+          <div>{{ panel.vol_ratio_svg | safe }}</div>
+          <div>{{ panel.quadrant_svg | safe }}</div>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+
+    <!-- 独立维度 #3：期权 PCR（300 vs 500 严格隔离，Volume vs OI 严格隔离） -->
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">期权 PCR（300 体系 vs 500 体系严格隔离 · Volume PCR vs OI PCR 双线分列）</h3>
+        <span class="badge badge-dim">独立维度 #3 · 看趋势优于单日值</span>
+      </div>
+      <div class="grid-3">
+        {% for p in pcr_cards %}
+        <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:#fcfbf9;">
+          <div class="card-head" style="margin-bottom:8px;">
+            <strong style="font-size:13px;">{{ p.title }}</strong>
+            {% if p.latest and p.latest.is_expiry_week %}
+              <span class="badge badge-neutral">交割周</span>
+            {% endif %}
+          </div>
+          {% if p.latest %}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;font-size:12px;">
+            <div class="kpi-box" style="padding:7px 9px;">
+              <div class="kpi-label">Volume PCR (MA5)</div>
+              <div class="kpi-val num" style="font-size:15px;color:var(--red);">{{ p.latest.volume_pcr }} <span style="font-size:11.5px;color:var(--ink-muted);">({{ p.latest.volume_pcr_ma5 }})</span></div>
+            </div>
+            <div class="kpi-box" style="padding:7px 9px;">
+              <div class="kpi-label">OI PCR (MA5)</div>
+              <div class="kpi-val num" style="font-size:15px;color:var(--blue);">{{ p.latest.oi_pcr }} <span style="font-size:11.5px;color:var(--ink-muted);">({{ p.latest.oi_pcr_ma5 }})</span></div>
+            </div>
+          </div>
+          <div style="font-size:11.5px;color:var(--ink-muted);margin-bottom:8px;">
+            截点 <span class="num">{{ p.latest.trade_date }}</span> · 合约覆盖率
+            <span class="num" style="font-weight:600;color:{{ 'var(--green)' if p.latest.coverage_ok else 'var(--red)' }};">{{ p.latest.contracts_txt }} ({{ p.latest.coverage_pct }})</span>
+          </div>
+          {% endif %}
+          {{ p.svg | safe }}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <!-- 折叠研究面板：L89 额价差十年分布与极端切片 -->
+  <section class="section">
+    <details class="research-panel">
+      <summary>附：L89 额价差假说与 TRIN 共线性十年实证研究面板（2016–2026，点击展开）</summary>
+      <div style="margin-top:14px;">
+        {% if l89.stats %}
+        <div class="kpi-row">
+          <div class="kpi-box">
+            <div class="kpi-label">十年样本量（sh_sz）</div>
+            <div class="kpi-val num">{{ l89.sample_days }} 天</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">均值 / 中位数 (P50)</div>
+            <div class="kpi-val num" style="font-size:15.5px;">{{ l89.stats.mean }} / {{ l89.stats.p50 }}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">极端阈值 (P5 / P95)</div>
+            <div class="kpi-val num" style="font-size:15.5px;">{{ l89.stats.p5 }} / {{ l89.stats.p95 }}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">去平盘 (Spread&gt;0 ⇔ TRIN&lt;1)</div>
+            <div class="kpi-val num" style="color:var(--green);">{{ l89.stats.ex_flat_match }}</div>
+            <div class="kpi-sub">Spearman 秩相关 = {{ l89.stats.spearman }}</div>
+          </div>
+        </div>
+        {% endif %}
+        {{ l89.histogram_svg | safe }}
+
+        {% if l89.extreme_neg and l89.extreme_pos %}
+        <div class="grid-2" style="margin-top:14px;">
+          <div>
+            <h4 style="margin:0 0 8px;font-size:13.5px;color:var(--blue);">极端负额价差 Top 8（实证：大票砸盘/中小盘偏强，证伪 L89 原字幕）</h4>
+            <table>
+              <thead>
+                <tr><th>日期</th><th class="num-col">额价差</th><th class="num-col">大盘涨比</th><th class="num-col">中小盘涨比</th></tr>
+              </thead>
+              <tbody>
+                {% for e in l89.extreme_neg %}
+                <tr>
+                  <td class="num">{{ e.trade_date }}</td>
+                  <td class="num num-col" style="color:var(--blue);">{{ e.spread }}</td>
+                  <td class="num num-col">{{ e.large_up }} ({{ e.large_ret }})</td>
+                  <td class="num num-col"><strong>{{ e.small_up }}</strong> ({{ e.small_ret }})</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div>
+            <h4 style="margin:0 0 8px;font-size:13.5px;color:var(--red);">极端正额价差 Top 8（典型大票吸金 / 假红切片）</h4>
+            <table>
+              <thead>
+                <tr><th>日期</th><th class="num-col">额价差</th><th class="num-col">大盘涨比</th><th class="num-col">中小盘涨比</th></tr>
+              </thead>
+              <tbody>
+                {% for e in l89.extreme_pos %}
+                <tr>
+                  <td class="num">{{ e.trade_date }}</td>
+                  <td class="num num-col" style="color:var(--red);">{{ e.spread }}</td>
+                  <td class="num num-col"><strong>{{ e.large_up }}</strong> ({{ e.large_ret }})</td>
+                  <td class="num num-col">{{ e.small_up }} ({{ e.small_ret }})</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+    </details>
+  </section>
+
+  <footer class="footer">
+    <div>数据来源署名：<strong>同花顺金融数据 API</strong>（本地 10 年全市场 DuckDB 只读挂载 + 期货/期权/指数 REST 接口）</div>
+    <div>免责声明：本看板仅提供历史与截点市场状态描述及统计切片，状态描述 ≠ 择时指令，不构成任何投资建议。</div>
+  </footer>
+</div>
+<script>
+function switchUniv(univ) {
+  document.querySelectorAll('.univ-panel').forEach(function(el) {
+    el.classList.toggle('active', el.id === 'panel-' + univ);
+  });
+  document.querySelectorAll('.tab-btn').forEach(function(btn) {
+    btn.classList.toggle('active', btn.getAttribute('data-univ') === univ);
+  });
+}
+</script>
+</body>
+</html>

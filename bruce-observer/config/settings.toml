@@ -1,0 +1,41 @@
+# Bruce Observer 非敏感默认配置
+# 严禁在本文件中填写任何 API Key 或凭据
+
+[paths]
+market_duckdb = "/Users/zhangtc/Library/Application Support/hithink-finance/data/market.duckdb"
+bruce_duckdb = "data/bruce.duckdb"
+cache_dir = "data/cache"
+output_dir = "output"
+migrations_dir = "sql/migrations"
+queries_dir = "sql/queries"
+credentials_env = "/Users/zhangtc/Library/Application Support/hithink-finance/credentials.env"
+node24_bin_dir = "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin"
+hithink_cli_bin = "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin/hithink-finance"
+
+[api]
+base_url = "https://fuyao.aicubes.cn"
+timeout_seconds = 30.0
+max_qps = 5.0
+max_retries = 5
+backoff_base_seconds = 1.5
+backoff_max_seconds = 30.0
+cache_ttl_hours = 24
+
+[l3]
+flat_rel_tol = 1e-9
+vol_ratio_windows = [5, 20, 60]
+default_universes = ["all_a", "sh_sz"]
+
+[futures]
+target_variety = "IF"
+spot_index_code = "000300.SH"
+dividend_months = [5, 6, 7, 8]
+near_expiry_days = 5
+
+[options]
+target_varieties = ["IO", "510300O", "510500O"]
+coverage_warn_threshold = 0.95
+expiry_week_days = 5
+
+[timezone]
+name = "Asia/Shanghai"
