@@ -119,6 +119,21 @@ class ApiSettings:
 
 
 @dataclass(frozen=True)
+class L1Settings:
+    pe_pct_min_coverage_ratio: float = 0.80
+    pe_carry_days: int = 45
+    daily_carry_days: int = 14
+    cn10y_trend_window: int = 60
+    cn10y_trend_flat_bp: float = 10.0
+    dr007_avg_window: int = 20
+    corridor_touch_buffer_bp: float = 5.0
+    hibor_zscore_window: int = 60
+    hibor_spike_zscore: float = 2.5
+    fx_deep_inversion_bp: float = -180.0
+    fx_hibor_loose_max_pct: float = 3.0
+
+
+@dataclass(frozen=True)
 class L3Settings:
     flat_rel_tol: float = 1e-9
     vol_ratio_windows: tuple[int, ...] = (5, 20, 60)
@@ -155,8 +170,10 @@ class AppConfig:
     credentials_env_path: Path
     node24_bin_dir: Path
     hithink_cli_bin: Path
+    policy_anchors_path: Path = Path("config/policy_rate_anchors.yaml")
     timezone: str = "Asia/Shanghai"
     api: ApiSettings = field(default_factory=ApiSettings)
+    l1: L1Settings = field(default_factory=L1Settings)
     l3: L3Settings = field(default_factory=L3Settings)
     futures: FuturesSettings = field(default_factory=FuturesSettings)
     options: OptionsSettings = field(default_factory=OptionsSettings)
@@ -266,6 +283,7 @@ def load_config(
 
     paths = raw.get("paths", {})
     api_raw = raw.get("api", {})
+    l1_raw = raw.get("l1", {})
     l3_raw = raw.get("l3", {})
     fut_raw = raw.get("futures", {})
     opt_raw = raw.get("options", {})
@@ -308,6 +326,10 @@ def load_config(
             ),
             root,
         ),
+        policy_anchors_path=_resolve_path(
+            paths.get("policy_anchors", "config/policy_rate_anchors.yaml"),
+            root,
+        ),
         timezone=str(tz_raw.get("name", "Asia/Shanghai")),
         api=ApiSettings(
             base_url=str(api_raw.get("base_url", "https://fuyao.aicubes.cn")).rstrip("/"),
@@ -317,6 +339,19 @@ def load_config(
             backoff_base_seconds=float(api_raw.get("backoff_base_seconds", 1.5)),
             backoff_max_seconds=float(api_raw.get("backoff_max_seconds", 30.0)),
             cache_ttl_hours=int(api_raw.get("cache_ttl_hours", 24)),
+        ),
+        l1=L1Settings(
+            pe_pct_min_coverage_ratio=float(l1_raw.get("pe_pct_min_coverage_ratio", 0.80)),
+            pe_carry_days=int(l1_raw.get("pe_carry_days", 45)),
+            daily_carry_days=int(l1_raw.get("daily_carry_days", 14)),
+            cn10y_trend_window=int(l1_raw.get("cn10y_trend_window", 60)),
+            cn10y_trend_flat_bp=float(l1_raw.get("cn10y_trend_flat_bp", 10.0)),
+            dr007_avg_window=int(l1_raw.get("dr007_avg_window", 20)),
+            corridor_touch_buffer_bp=float(l1_raw.get("corridor_touch_buffer_bp", 5.0)),
+            hibor_zscore_window=int(l1_raw.get("hibor_zscore_window", 60)),
+            hibor_spike_zscore=float(l1_raw.get("hibor_spike_zscore", 2.5)),
+            fx_deep_inversion_bp=float(l1_raw.get("fx_deep_inversion_bp", -180.0)),
+            fx_hibor_loose_max_pct=float(l1_raw.get("fx_hibor_loose_max_pct", 3.0)),
         ),
         l3=L3Settings(
             flat_rel_tol=float(l3_raw.get("flat_rel_tol", 1e-9)),

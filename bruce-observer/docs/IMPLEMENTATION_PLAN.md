@@ -133,7 +133,8 @@
   * 恒生指数 & 恒生科技日线（AkShare / 东方财富）
 * **验收标准**：建立 `sql/migrations/002_l1_l2_schema.sql`，对所有 10+ 序列完成一次真实拉取验证，任一接口失败时写入 `etl_runs(status='failed')` 且保持 `NULL`，不阻断其他序列。
 
-### Slice 2.2：L1 环境层引擎与政策利率锚版本表
+### [x] Slice 2.2：L1 环境层引擎与政策利率锚版本表
+* **验收结果（2026-12-21 实盘通过）**：落地 [l1_environment.py](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/engines/l1_environment.py)、[test_l1_environment.py](file:///Volumes/External/code/analysis_A/bruce-observer/tests/test_l1_environment.py)（8/8 PASS，全库 33/33 PASS）与 `bruce calc --layer l1`；幂等装载 11 版政策锚至 `ref_policy_rate_anchors`，`calc_l1_environment` 实盘落盘 3,637 行（`2013-03-22 ~ 2026-12-18`，2.31s），并处理了 `hs300_pe_ttm` 历史月频+近期日频混频去偏与 `2026-11-02` 隔夜 `1.25%` 锚切换。
 * **目标**：维护 `config/policy_rate_anchors.yaml`（精确记录 7D OMO 调整日及 2024-07 起临时正逆回购 `-20bp/+50bp` 走廊），实现 `engines/l1_environment.py`。
 * **核心产出**：`calc_l1_environment` 表（含沪深 300 5Y/10Y PE 分位、10Y 国债 60D 趋势、DR007 相对政策锚 bp 与触及走廊上限天数、中美利差与 `fx_regime_shift_flag` 2025-04 范式切换提醒、最终环境定性 `偏松 / 紧平衡 / 偏紧 / 数据不足`）。
 
@@ -190,3 +191,4 @@
 | 10 | 东方财富 `push2` 易触发 IP 限流（`Push2RateLimitError`） | 避开 `push2`，改用 `datacenter-web` / 新浪财经（USDCNH、恒指/恒科）/ CFETS / 中债官网 / 上深交所 / 人行官网直连 |
 | 11 | `ak.stock_summary_szse()` 无参默认日期写死为 `'20240830'` 且单位为元 | 提取 `stock_summary_sse()` 的 `报告时间` 传参给深交所并 `÷ 1e8` 换算为亿元，保证沪深 100% 同日同单位对齐 |
 | 12 | `2026-11-02` 央行日常逆回购政策锚由 7 天 `1.40%` 切换为隔夜 `1.25%` | 固化于 `config/policy_rate_anchors.yaml`（［2026］第13号），临时正逆回购走廊同步移至 `[1.05%, 1.75%]`，严禁沿用旧 1.40% 基准 |
+| 13 | `hs300_pe_ttm` 实盘为“历史月频（乐咕）+ 近期日频（中证）”混频序列 | `compute_rolling_pe_percentile` 当窗口中位间隔 `> 5` 天时按自然月归并（每月取最新观测），避免近期日频样本获得 ~20x 权重扭曲分位 |

@@ -8,6 +8,7 @@ cache_dir = "data/cache"
 output_dir = "output"
 migrations_dir = "sql/migrations"
 queries_dir = "sql/queries"
+policy_anchors = "config/policy_rate_anchors.yaml"
 credentials_env = "/Users/zhangtc/Library/Application Support/hithink-finance/credentials.env"
 node24_bin_dir = "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin"
 hithink_cli_bin = "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin/hithink-finance"
@@ -20,6 +21,19 @@ max_retries = 5
 backoff_base_seconds = 1.5
 backoff_max_seconds = 30.0
 cache_ttl_hours = 24
+
+[l1]
+pe_pct_min_coverage_ratio = 0.80
+pe_carry_days = 45
+daily_carry_days = 14
+cn10y_trend_window = 60
+cn10y_trend_flat_bp = 10.0
+dr007_avg_window = 20
+corridor_touch_buffer_bp = 5.0
+hibor_zscore_window = 60
+hibor_spike_zscore = 2.5
+fx_deep_inversion_bp = -180.0
+fx_hibor_loose_max_pct = 3.0
 
 [l3]
 flat_rel_tol = 1e-9

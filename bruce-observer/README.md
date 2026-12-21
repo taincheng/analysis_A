@@ -6,16 +6,17 @@
 
 ---
 
-## 当前工程进展（截至 `2026-12-18`）
+## 当前工程进展（截至 `2026-12-21`）
 
 | 阶段 | 切片 | 状态 | 核心交付与验收 |
 | :--- | :--- | :---: | :--- |
 | **Phase 1 MVP** | Slice 1.1 ~ 1.6 | **已完成** | 工程脚手架 + 双库只读隔离 + 10 年 L3 微观结构（4,854 行 / 1.6s）+ L89 十年实证报告 + IF 年化基差率（贴水为正）+ 300/500 期权双口径 PCR（530/530 100% 覆盖）+ 零 CDN 单文件离线 HTML 看板 |
 | **Phase 2 全框架** | **Slice 2.1** | **已完成** | `002_l1_l2_schema.sql` 迁移 + L1/L2 公开免费数据源适配器 + 人行官网 OMO 每日净投放直连解析（**19 / 19 序列实盘 PASS**，Fail-Closed 隔离）+ 2020–2026 央行政策利率锚版本表 [policy_rate_anchors.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/policy_rate_anchors.yaml) |
-| **Phase 2 全框架** | Slice 2.2 ~ 2.4 | **待开发** | L1 环境层定性引擎 → L2 三锚+三验证管线与双因子 ERP 拆解 → L2 禁打分体检表、四句话自动失效状态机与三层看板升级 |
+| **Phase 2 全框架** | **Slice 2.2** | **已完成** | `engines/l1_environment.py` + `bruce calc --layer l1`：幂等装载 11 版政策利率锚（含 `2026-11-02` 隔夜 `1.25%` 锚切换）、沪深 300 PE 5Y/10Y 混频去偏分位、10Y 国债 60D 趋势、DR007 走廊触顶计数、CNH HIBOR Z-score 飙升与 `2025-04+` 汇率范式切换（实盘落盘 3,637 行，2.3s） |
+| **Phase 2 全框架** | Slice 2.3 ~ 2.4 | **待开发** | L2 三锚+三验证管线与双因子 ERP 拆解 → L2 禁打分体检表、四句话自动失效状态机与三层看板升级 |
 | **Phase 3 实证与自动化** | Slice 3.1 ~ 3.3 | **待开发** | 19 只宽基 ETF 池标定 → 10 年多层级前瞻回测 → 分级定时调度 |
 
-> **测试回归**：`.venv/bin/pytest -v` **25 / 25 PASS**；上游 `Financial-API/` 保持零修改。
+> **测试回归**：`.venv/bin/pytest -v` **33 / 33 PASS**；上游 `Financial-API/` 保持零修改。
 
 ---
 
@@ -42,9 +43,10 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 # 3. 公开免费数据源 Fail-Closed 连通性探针（含人行 OMO / CFETS / 中债 / 新浪 / 东财数据中心 / 上深交所）
 .venv/bin/bruce probe --layer all
 
-# 4. 重算派生表（L3 微观+PCR、L2 IF 年化基差率）
-.venv/bin/bruce calc --layer l3
+# 4. 重算派生表（L1 环境层、L2 IF 年化基差率、L3 微观+PCR）
+.venv/bin/bruce calc --layer l1
 .venv/bin/bruce calc --layer l2
+.venv/bin/bruce calc --layer l3
 
 # 5. 运行 L89 额价差十年实证校验（导出 output/research/l89_validation_report.md）
 .venv/bin/bruce verify-l89 --universe sh_sz
@@ -72,5 +74,5 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 
 ## 新会话衔接指令
 
-* **继续落地 Phase 2（Slice 2.2 ~ 2.4）**：
-  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md` 和 `bruce-observer/config/policy_rate_anchors.yaml`，按切片顺序继续落地 Phase 2 的 Slice 2.2（L1 环境层引擎）、Slice 2.3（L2 三锚+三验证管线）与 Slice 2.4（L2 禁打分体检表、四句话自动失效状态机与三层看板升级），每完成一片跑通对应单测与实盘验收。
+* **继续落地 Phase 2（Slice 2.3 ~ 2.4）**：
+  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，按切片顺序继续落地 Phase 2 的 Slice 2.3（L2 三锚+三验证管线与双因子 ERP 拆解）与 Slice 2.4（L2 禁打分体检表、四句话自动失效状态机与三层看板升级），每完成一片跑通对应单测与实盘验收。

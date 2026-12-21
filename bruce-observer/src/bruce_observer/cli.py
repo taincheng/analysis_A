@@ -20,6 +20,7 @@ from bruce_observer.adapters.macro_public import sync_l1_public_macro
 from bruce_observer.adapters.structure_public import sync_l2_public_structure
 from bruce_observer.config import load_config
 from bruce_observer.db import BruceDB
+from bruce_observer.engines.l1_environment import compute_l1_environment, load_policy_anchors_from_db, lookup_policy_anchor
 from bruce_observer.engines.l2_futures_basis import compute_l2_if_basis, sync_futures_if_data
 from bruce_observer.engines.l3_microstructure import compute_l3_market_microstructure
 from bruce_observer.engines.l3_options_pcr import compute_l3_options_pcr, sync_options_pcr_data
@@ -480,7 +481,109 @@ def calc(
             else:
                 console.print("[yellow]尚未同步 IF 期货原始数据，请先运行 `bruce sync --scope futures`。[/yellow]")
         if layer_norm in ("l1", "all"):
-            console.print("[yellow]L1 环境层计算将在 Phase 2（公开宏观数据源接入后）启用。[/yellow]")
+            l1sum = compute_l1_environment(db, cfg)
+            console.print(
+                f"[bold green]L1 环境层计算完成[/bold green] | "
+                f"政策锚版本 {l1sum.anchors_loaded} 条 | 落盘 {l1sum.rows_written:,} 行 | "
+                f"区间: {l1sum.min_date} ~ {l1sum.max_date} | "
+                f"最新定性: [bold]{l1sum.latest_regime or 'N/A'}[/bold] | "
+                f"耗时: {l1sum.elapsed_seconds:.2f}s"
+            )
+            latest_l1 = db.conn.execute(
+                """
+                SELECT as_of_date, hs300_pe, hs300_pe_pct_5y, hs300_pe_pct_10y,
+                       cn_10y_cgb, cn_10y_trend_60d, dr007, dr007_20d_avg,
+                       omo_7d_anchor, dr007_spread_bp, corridor_ceiling_touch_20d,
+                       ncd_1y_aaa, cn_us_10y_spread_bp, usdcnh, cnh_hibor_1w,
+                       fx_regime_shift_flag, overall_regime, rationale
+                FROM calc_l1_environment
+                ORDER BY as_of_date DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            if latest_l1:
+                (
+                    l1_dt, pe, pe5, pe10, cgb, trend60, dr, dr20, anc_rate,
+                    dr_sp, touches, ncd, cn_us_sp, fx, hibor1w, fx_shift,
+                    regime, rationale,
+                ) = latest_l1
+                anchors = load_policy_anchors_from_db(db)
+                active_anc = lookup_policy_anchor(anchors, l1_dt)
+                omo_5d_row = db.conn.execute(
+                    """
+                    SELECT SUM(value), MAX(obs_date)
+                    FROM (
+                        SELECT obs_date, value
+                        FROM raw_macro_series
+                        WHERE series_id = 'omo_net_injection' AND obs_date <= ?
+                        ORDER BY obs_date DESC
+                        LIMIT 5
+                    )
+                    """,
+                    [l1_dt],
+                ).fetchone()
+                omo_5d_val = omo_5d_row[0] if omo_5d_row and omo_5d_row[0] is not None else None
+
+                tbl_l1 = Table(title=f"最新 L1 环境层状态总览（截点: {l1_dt} | 状态描述 ≠ 择时指令）")
+                tbl_l1.add_column("宏观维度", style="bold")
+                tbl_l1.add_column("当前读数与结构切片")
+                tbl_l1.add_row(
+                    "① 沪深300 PE 历史分位",
+                    f"PE={pe:.2f}"
+                    + (f" | 5Y分位 {pe5 * 100:.1f}%" if pe5 is not None else " | 5Y分位 N/A")
+                    + (f" | 10Y分位 {pe10 * 100:.1f}%" if pe10 is not None else " | 10Y分位 N/A")
+                    if pe is not None
+                    else "N/A",
+                )
+                trend_map = {"down": "下行 (down)", "flat": "走平 (flat)", "up": "上行 (up)", "na": "N/A"}
+                tbl_l1.add_row(
+                    "② 中债 10Y 收益率",
+                    f"{cgb:.4f}% | 60D趋势: {trend_map.get(trend60 or 'na', 'N/A')}"
+                    if cgb is not None
+                    else "N/A",
+                )
+                if active_anc is not None and active_anc.corridor_floor_rate is not None:
+                    anc_desc = (
+                        f"{active_anc.tool_label} {anc_rate:.2f}% ({active_anc.anchor_regime}, "
+                        f"生效 {active_anc.effective_date}, 走廊 [{active_anc.corridor_floor_rate:.2f}%, {active_anc.corridor_ceiling_rate:.2f}%])"
+                    )
+                elif anc_rate is not None:
+                    anc_desc = f"{anc_rate:.2f}% (无窄走廊)"
+                else:
+                    anc_desc = "N/A"
+                tbl_l1.add_row(
+                    "③ 银行资金价 (DR007 / 锚 / NCD / OMO)",
+                    f"DR007={dr:.2f}% (20D均 {dr20:.2f}%) | 相对锚 {dr_sp:+.1f}bp | "
+                    f"近20D触上限 {touches if touches is not None else 'N/A'} 次\n"
+                    f"当期锚: {anc_desc}\n"
+                    f"1Y AAA NCD={f'{ncd:.4f}%' if ncd is not None else 'N/A'} | "
+                    f"近5D OMO净投放={f'{omo_5d_val:+.0f} 亿元' if omo_5d_val is not None else 'N/A'}"
+                    if dr is not None and dr20 is not None and dr_sp is not None
+                    else f"DR007 暂缺(N/A) | 当期锚: {anc_desc}",
+                )
+                fx_shift_txt = (
+                    "[bold yellow]是（2025-04+ 顺差结汇主导范式，切忌按老利差范式机械研判汇率）[/bold yellow]"
+                    if fx_shift is True
+                    else ("否" if fx_shift is False else "N/A")
+                )
+                tbl_l1.add_row(
+                    "④ 汇率与美元息差",
+                    f"中美10Y利差={f'{cn_us_sp:+.1f}bp' if cn_us_sp is not None else 'N/A'} | "
+                    f"USDCNH={f'{fx:.4f}' if fx is not None else 'N/A'} | "
+                    f"CNH HIBOR 1W={f'{hibor1w:.2f}%' if hibor1w is not None else 'N/A'}\n"
+                    f"范式切换标记 (fx_regime_shift_flag): {fx_shift_txt}",
+                )
+                regime_style = {
+                    "偏松": "bold green",
+                    "紧平衡": "bold yellow",
+                    "偏紧": "bold red",
+                    "数据不足": "dim",
+                }.get(regime, "bold")
+                tbl_l1.add_row("综合环境定性", f"[{regime_style}]{regime}[/{regime_style}]")
+                console.print(tbl_l1)
+                console.print(f"[dim]判读依据：{rationale}[/dim]")
+            else:
+                console.print("[yellow]尚无 L1 公开宏观数据，请先运行 `bruce sync --scope l1`。[/yellow]")
 
 
 @app.command("verify-l89")
