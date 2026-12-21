@@ -49,6 +49,7 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
             "001_init_core",
             "002_l1_l2_schema",
             "003_l2_derived_tables",
+            "004_research_views",
         ]
 
         tables = {
@@ -69,6 +70,7 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
             "001_init_core",
             "002_l1_l2_schema",
             "003_l2_derived_tables",
+            "004_research_views",
         ]
 
     # 重新打开同一库文件依然幂等
@@ -77,6 +79,7 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
             "001_init_core",
             "002_l1_l2_schema",
             "003_l2_derived_tables",
+            "004_research_views",
         ]
 
 

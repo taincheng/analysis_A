@@ -24,6 +24,7 @@ from bruce_observer.adapters.structure_public import (
 )
 from bruce_observer.config import load_config
 from bruce_observer.db import BruceDB
+from bruce_observer.engines.backtest import VALID_STRATEGIES, run_multilayer_backtest
 from bruce_observer.engines.etf_calibration import run_etf_pool_calibration
 from bruce_observer.engines.l1_environment import compute_l1_environment, load_policy_anchors_from_db, lookup_policy_anchor
 from bruce_observer.engines.l2_checkup import (
@@ -749,6 +750,119 @@ def calibrate_etf(
     tbl.add_row("写回配置状态", "已写回 config/etf_pool_19.yaml (calibrated_v1) 并重算验证二" if summary.applied else "只读研究模式（加 --apply 写回）")
     console.print(tbl)
     console.print("[dim]免责声明：历史标定结论仅用于参数透明化与统计检验，接近区间 ≠ 已见底/顶，状态描述 ≠ 择时指令。[/dim]")
+
+
+@app.command("backtest")
+def backtest(
+    strategy: str = typer.Option(
+        "all",
+        "--strategy",
+        "-s",
+        help="回测预设：all | l1_l2_loose_low | l1_l2_tight_high | l3_fake_red",
+    ),
+    start_date: str = typer.Option(
+        "2016-01-01",
+        "--start",
+        help="回测起始日期（YYYY-MM-DD，默认 2016-01-01）",
+    ),
+    end_date: str | None = typer.Option(
+        None,
+        "--end",
+        help="回测截止日期（YYYY-MM-DD，默认至最新）",
+    ),
+    universe: str = typer.Option(
+        "sh_sz",
+        "--universe",
+        "-u",
+        help="L3 极端假红统计口径：sh_sz（沪深10年可比）或 all_a（含北交所）",
+    ),
+) -> None:
+    """Phase 3 Slice 3.2：运行严格无前视偏差的十年多层级前瞻收益与最大回撤实证回测。"""
+    strat = strategy.strip().lower()
+    if strat not in VALID_STRATEGIES:
+        console.print(f"[bold red]不支持的策略预设: {strategy}[/bold red]，可选：{', '.join(VALID_STRATEGIES)}")
+        raise typer.Exit(code=2)
+    try:
+        parsed_start = date.fromisoformat(start_date.strip())
+        parsed_end = date.fromisoformat(end_date.strip()) if end_date else None
+    except ValueError as exc:
+        console.print(f"[bold red]无效日期格式: {exc}[/bold red]，请使用 YYYY-MM-DD")
+        raise typer.Exit(code=2)
+
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        res = run_multilayer_backtest(
+            db,
+            cfg,
+            strategy=strat,
+            start_date=parsed_start,
+            end_date=parsed_end,
+            universe=universe,
+        )
+
+    console.print(
+        f"[bold green]十年多层级前瞻回测完成[/bold green] | 区间: {res.start_date} ~ {res.end_date} "
+        f"（{res.total_trading_days:,} 交易日） | 预设: {res.strategy} | 耗时: {res.elapsed_seconds:.2f}s"
+    )
+
+    def _p(v: float | None, signed: bool = True) -> str:
+        if v is None:
+            return "N/A"
+        return f"{v * 100:+.2f}%" if signed else f"{v * 100:.1f}%"
+
+    med = [c for c in res.cohorts if c.category != "l3_fake_red"]
+    if med:
+        t1 = Table(title="L1 × L2 多层级组合前瞻 60D(3M) / 120D(6M) 收益与最大回撤（基准：000300.SH）")
+        t1.add_column("观察组合", style="bold")
+        t1.add_column("触发日/波段", justify="right")
+        t1.add_column("60D 均收益", justify="right")
+        t1.add_column("60D 胜率", justify="right")
+        t1.add_column("60D 均回撤", justify="right")
+        t1.add_column("120D 均收益", justify="right")
+        t1.add_column("120D 胜率", justify="right")
+        t1.add_column("120D 均回撤", justify="right")
+        for c in med:
+            h60, h120 = c.primary_horizons[0], c.primary_horizons[1]
+            t1.add_row(
+                c.label,
+                f"{c.signal_days}d / {c.episodes}次",
+                _p(h60.mean_ret),
+                _p(h60.win_rate, False),
+                _p(h60.mean_mdd),
+                _p(h120.mean_ret),
+                _p(h120.win_rate, False),
+                _p(h120.mean_mdd),
+            )
+        console.print(t1)
+
+    l3c = [c for c in res.cohorts if c.category == "l3_fake_red"]
+    if l3c:
+        t2 = Table(title=f"L3 极端假红 5–10 交易日均值回归与 L1 相位拆解（口径：{res.universe}）")
+        t2.add_column("假红切片", style="bold")
+        t2.add_column("触发日/波段", justify="right")
+        t2.add_column("5D 均收益", justify="right")
+        t2.add_column("5D 下跌率", justify="right")
+        t2.add_column("10D 均收益", justify="right")
+        t2.add_column("5D 额价差回归", justify="right")
+        t2.add_column("5D 广度回归", justify="right")
+        for c in l3c:
+            h5, h10 = c.primary_horizons[0], c.primary_horizons[1]
+            ex = c.extra_metrics
+            sr5 = f"{ex['spread_rev_5d']*100:+.2f}pp" if ex.get("spread_rev_5d") is not None else "N/A"
+            br5 = f"{ex['breadth_rev_5d']*100:+.2f}pp" if ex.get("breadth_rev_5d") is not None else "N/A"
+            t2.add_row(
+                c.label,
+                f"{c.signal_days}d / {c.episodes}次",
+                _p(h5.mean_ret),
+                _p(h5.neg_rate, False),
+                _p(h10.mean_ret),
+                sr5,
+                br5,
+            )
+        console.print(t2)
+
+    console.print(f"[dim]报告已导出：{res.report_path} | 汇总 CSV：{res.summary_csv_path} | 事件 CSV：{res.events_csv_path}[/dim]")
+    console.print("[dim]免责声明：历史回测仅用于方法论压力测试与统计检验，状态描述 ≠ 择时指令，不构成投资建议。[/dim]")
 
 
 @app.command("verify-l89")
