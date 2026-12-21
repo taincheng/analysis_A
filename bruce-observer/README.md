@@ -17,9 +17,9 @@
 | **Phase 2 全框架** | **Slice 2.4** | **已完成** | `engines/l2_checkup.py` + `bruce checkup [--commit-audit]` / `bruce audit list\|check` + 三层离线看板全面升级（L1 卡片+DR007 利率走廊 SVG+2025-04+ 汇率范式横幅、L2 全 6 项禁打分体检表+79 天截面跨度高亮+ERP ±2σ SVG+四句话审计状态机、L3 与 L89 面板，149.3 KB 零 CDN 零泄露） |
 | **Phase 3 实证与自动化** | **Slice 3.1** | **已完成** | [etf_pool_19.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/etf_pool_19.yaml)（7 大家族 19 只旗舰 ETF，以 `510100.SH` 替换原小规模 `510710.SH`）+ `engines/etf_calibration.py` + `bruce calibrate-etf`；实盘全量回补 2021–2026 六年官方日频份额（**24,150 行 / 1,445 交易日 / 0 失败日**）与 2015+ 沪深 300 基准，清洗拦截 33 起拆分/联接跳变后将 60D 逆向利差由 `-1.46%` 提升至 **`+2.28%`**（120D 利差 **`+6.70%`**），定稿 `calibrated_v1`（`family_balanced / 5D / ±2.0σ`） |
 | **Phase 3 实证与自动化** | **Slice 3.2** | **已完成** | `004_research_views.sql`（Point-in-Time `ASOF JOIN` 严格按 `published_at`/`disclosure_deadline` 对齐零前视偏差）+ `engines/backtest.py` + `bruce backtest`；2016–2026 十年 2,663 日实证：`L1偏松+L2偏低` 严格 4/6 前瞻 60D **`+10.95%`**（胜率 100%，回撤 `-3.64%`）、十年零冲突共振 20 波段前瞻 60D **`+8.50%`**（胜率 `70.4%`，较单层 L1 偏松 `+1.15%` 提升 `+7.35pp`）；L3 极端假红 5D 额价差回归 `-12.05pp`、广度回归 `+24.92pp` |
-| **Phase 3 实证与自动化** | Slice 3.3 | **待开发** | 分级定时调度（日/周/双周）与可观测性 |
+| **Phase 3 实证与自动化** | **Slice 3.3** | **已完成** | `ops/scheduler.py`（`fcntl.flock` 互斥防重入、交易日守卫、脱敏 JSONL 审计日志、`ACTION_REQUIRED` 四句话失效提醒）+ `bruce health [--json]`（9 张派生表 SLA / 审计台账 / ETL 失败 / 看板与调度状态监控）+ `bruce run-pipeline`（日/周/双周分级执行）+ `bruce schedule export`（非侵入导出 3 份零密钥 macOS `launchd` XML 模板至 `scripts/launchd/`） |
 
-> **测试回归**：`.venv/bin/pytest -v` **54 / 54 PASS**；上游 `Financial-API/` 保持零修改。
+> **测试回归**：`.venv/bin/pytest -v` **57 / 57 PASS**（Phase 1 ~ Phase 3 全部 **13 / 13** 垂直切片交付完成）；上游 `Financial-API/` 保持零修改。
 
 ---
 
@@ -64,7 +64,12 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 # 7. 生成完整三层单文件离线 HTML 看板（零外部 CDN、零密钥泄露）
 .venv/bin/bruce report --open
 
-# 8. 运行全套单元测试
+# 8. 系统可观测性健康检查、分级管线执行与非侵入 launchd 模板导出
+.venv/bin/bruce health
+.venv/bin/bruce run-pipeline --tier daily --dry-run
+.venv/bin/bruce schedule export
+
+# 9. 运行全套单元测试
 .venv/bin/pytest -v
 ```
 
@@ -82,7 +87,8 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 
 ---
 
-## 新会话衔接指令
+## 交付状态与运维入口
 
-* **继续落地 Phase 3（Slice 3.3 最终切片）**：
-  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，落地 Phase 3 的最终切片 Slice 3.3（日/周/双周分级定时调度脚本、`launchd` 模板与健康/可观测性命令），完成全系统交付验收。
+* **全阶段已完工（Phase 1 ~ Phase 3，13 / 13 切片 100% 交付）**：
+  * 日常一键巡检：运行 `.venv/bin/bruce health` 查看 9 张核心派生表 SLA、四句话审计台账有效期、ETL 失败计数与看板新鲜度；
+  * 分级定时调度：已导出非侵入模板至 [scripts/launchd/](file:///Volumes/External/code/analysis_A/bruce-observer/scripts/launchd)，可按需执行 `.venv/bin/bruce schedule export --install` 启用本机 macOS `launchd`（日频 16:30 / 周六 10:00 / 双周月末 10:30），或改用 `/schedule` 托管调度。

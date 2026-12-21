@@ -158,7 +158,7 @@
 
 ---
 
-## Phase 3：参数标定、十年多层级回测与分级自动化
+## Phase 3：参数标定、十年多层级回测与分级自动化（已完成 ✅）
 
 ### [x] Slice 3.1：19 只宽基 ETF 代表池与份额变化速率公式标定
 * **验收结果（2026-12-21 实盘通过）**：落地 [etf_pool_19.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/etf_pool_19.yaml)（19 只旗舰宽基覆盖 7 大家族，以 8.98 亿份 `510100.SH` 替换 1.02 亿份 `510710.SH`）、[etf_calibration.py](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/engines/etf_calibration.py)、[test_etf_calibration.py](file:///Volumes/External/code/analysis_A/bruce-observer/tests/test_etf_calibration.py)（4/4 PASS，全库 51/51 PASS）及 `bruce calibrate-etf`；实盘增量回补 2021–2026 上深交所官方日频份额（**24,150 行 / 1,445 交易日 / 0 失败日**）及 2015+ 沪深 300 基准（2,907 行），在 36 组网格上证实数据清洗（拦截 33 起拆分/联接跳变，最大原始跳变 150.8%）使推荐参数（`family_balanced / 5D / ±2.0σ`）的 60D 逆向利差由 `-1.46%` 跃升至 **`+2.28%`**（120D 逆向利差 **`+6.70%`**），并落盘 `output/research/etf_pool_19_calibration_report.md` 与 `calibrated_v1` 配置。
@@ -171,7 +171,8 @@
   * `L1 偏紧 + L2 多数一致(偏高)`
   * `L3 极端假红（高额价差 + 窄广度 + 放量）` 在 5–10 交易日内的均值回归特征
 
-### Slice 3.3：分级定时调度与可观测性
+### [x] Slice 3.3：分级定时调度与可观测性
+* **验收结果（2026-12-21 实盘通过）**：落地 [ops/scheduler.py](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/ops/scheduler.py)、[test_ops_scheduler.py](file:///Volumes/External/code/analysis_A/bruce-observer/tests/test_ops_scheduler.py)（3/3 PASS，全库 **57 / 57 PASS**）与 `bruce health [--json]` / `bruce run-pipeline --tier daily|weekly|biweekly [--dry-run] [--force]` / `bruce schedule export [--install]`；实现 `fcntl.flock` 进程互斥防重入、周末交易日守卫、脱敏 JSONL 审计日志（`data/logs/pipeline_runs.jsonl`）与 L2 四句话自动失效 `ACTION_REQUIRED` 告警；非侵入导出 3 份零密钥 macOS `launchd` 模板至 `scripts/launchd/com.bruceobserver.{daily,weekly,biweekly}.plist`；`bruce health` 实盘验收 `OVERALL STATUS: HEALTHY`（9/9 派生表均在 SLA 内、活跃审计 `l2aud_20261218_adc9f2d1`、0 条近期 ETL 失败），`bruce doctor` 5/5 PASS。
 * **目标**：按三层周期配置非侵入定时运行脚本（macOS `launchd` 或 `/schedule` 自动化）：
   * **日频（每个交易日 16:30）**：`bruce sync --scope l3,futures,options && bruce calc --layer l3 && bruce report`
   * **周频（每周六 10:00）**：`bruce sync --scope l1 && bruce calc --layer l1`

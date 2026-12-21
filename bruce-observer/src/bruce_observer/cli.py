@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import webbrowser
 from datetime import date
@@ -41,6 +42,13 @@ from bruce_observer.engines.l2_structure import compute_l2_structure_all
 from bruce_observer.engines.l3_microstructure import compute_l3_market_microstructure
 from bruce_observer.engines.l3_options_pcr import compute_l3_options_pcr, sync_options_pcr_data
 from bruce_observer.engines.research import run_l89_empirical_validation
+from bruce_observer.ops.scheduler import (
+    LAUNCHD_LABELS,
+    VALID_TIERS,
+    collect_system_health,
+    export_launchd_plists,
+    run_tiered_pipeline,
+)
 from bruce_observer.reporting.html_dashboard import build_offline_dashboard
 
 app = typer.Typer(
@@ -53,7 +61,13 @@ audit_app = typer.Typer(
     help="L2 四句话标准审计记录查询与自动失效状态检查",
     no_args_is_help=True,
 )
+schedule_app = typer.Typer(
+    name="schedule",
+    help="生成与管理三层分级定时调度配置（macOS launchd，非侵入默认不改宿主目录）",
+    no_args_is_help=True,
+)
 app.add_typer(audit_app, name="audit")
+app.add_typer(schedule_app, name="schedule")
 console = Console()
 
 
@@ -1135,6 +1149,165 @@ def report(
             webbrowser.open(res.output_path.as_uri())
         except Exception as exc:
             console.print(f"[yellow]自动打开浏览器失败（可直接双击 HTML 查看）: {exc}[/yellow]")
+
+
+@app.command("health")
+def health(
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="以脱敏 JSON 格式输出系统健康与可观测性指标",
+    ),
+) -> None:
+    """查看三层数据时效 SLA、L2 审计生命周期、近期 ETL 失败与定时调度状态。"""
+    cfg = load_config()
+    with BruceDB(cfg, attach_market=False, auto_migrate=False, read_only=True) as db:
+        rep = collect_system_health(db, cfg)
+
+    if as_json:
+        console.print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+        return
+
+    st_style = {"healthy": "bold green", "warn": "bold yellow", "degraded": "bold red"}.get(
+        rep.overall_status, "bold"
+    )
+    console.print(
+        f"[bold cyan]Bruce Observer 系统健康与可观测性面板[/bold cyan] | "
+        f"综合状态: [{st_style}]{rep.overall_status.upper()}[/{st_style}] | "
+        f"巡检时间: {rep.checked_at}"
+    )
+
+    tbl = Table(title="三层派生数据时效 SLA 巡检", show_header=True, header_style="bold cyan")
+    tbl.add_column("层级", justify="center")
+    tbl.add_column("数据集", style="bold")
+    tbl.add_column("状态", justify="center")
+    tbl.add_column("最新日期")
+    tbl.add_column("滞后 / SLA", justify="right")
+    tbl.add_column("累计行数", justify="right")
+    for f in rep.freshness:
+        badge = {
+            "ok": "[bold green]OK[/bold green]",
+            "stale": "[bold yellow]STALE[/bold yellow]",
+            "missing": "[bold red]MISSING[/bold red]",
+        }.get(f.status, f.status)
+        age_txt = f"{f.age_days}d / ≤{f.sla_max_days}d" if f.age_days is not None else f"N/A / ≤{f.sla_max_days}d"
+        tbl.add_row(f.layer, f.dataset, badge, str(f.latest_date or "N/A"), age_txt, f"{f.row_count:,}")
+    console.print(tbl)
+
+    aud_line = (
+        f"[bold green]生效中 ({rep.active_audit_id}，距 180d 到期剩余 {rep.active_audit_days_remaining} 天)[/bold green]"
+        if rep.active_audit_count > 0 and not rep.audit_attention_needed
+        else f"[bold yellow]⚠ 需人工关注：{rep.audit_attention_reason}[/bold yellow]"
+    )
+    console.print(f"[bold]L2 四句话审计状态[/bold]：{aud_line}")
+    console.print(
+        f"[bold]近期 ETL 审计（近 {rep.recent_etl_total} 次）[/bold]："
+        f"失败 {rep.recent_etl_failed} 次 | 最新离线看板：{rep.latest_report_path or '无'}"
+    )
+    if rep.recent_etl_failures:
+        for fail in rep.recent_etl_failures:
+            console.print(f"  [red]• {fail['started_at']} {fail['job_name']}: {fail['error_message']}[/red]")
+
+    sched_parts = []
+    for tier, info in rep.launchd_plists.items():
+        ex = "已导出" if info["exported"] else "未导出"
+        ins = "已安装LaunchAgents" if info["installed"] else "未安装(非侵入)"
+        sched_parts.append(f"{tier}({ex}/{ins})")
+    console.print(f"[bold]分级定时调度 (launchd)[/bold]：{' | '.join(sched_parts)}")
+
+
+@app.command("run-pipeline")
+def run_pipeline(
+    tier: str = typer.Option(
+        ...,
+        "--tier",
+        "-t",
+        help="调度层级：daily（工作日16:30）| weekly（周六10:00）| biweekly（双周/月末10:30）",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="仅打印与记录步骤清单，不实际执行采集与写库",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="忽略周末跳过保护强制执行 daily 流水线",
+    ),
+) -> None:
+    """运行带互斥锁与脱敏 JSONL 审计日志的三层分级调度流水线。"""
+    t_norm = tier.strip().lower()
+    if t_norm not in VALID_TIERS:
+        console.print(f"[bold red]不支持的 tier: {tier}[/bold red]，可选：{', '.join(VALID_TIERS)}")
+        raise typer.Exit(code=2)
+
+    cfg = load_config()
+    summary = run_tiered_pipeline(t_norm, cfg, dry_run=dry_run, force=force)
+
+    tbl = Table(title=f"分级流水线执行摘要（tier={summary.tier} | status={summary.status}）")
+    tbl.add_column("步骤", style="bold")
+    tbl.add_column("状态", justify="center")
+    tbl.add_column("退出码", justify="right")
+    tbl.add_column("耗时", justify="right")
+    tbl.add_column("命令")
+    for s in summary.steps:
+        badge = {
+            "ok": "[bold green]OK[/bold green]",
+            "dry_run": "[cyan]DRY_RUN[/cyan]",
+            "failed": "[bold red]FAIL[/bold red]",
+        }.get(s.status, s.status)
+        tbl.add_row(s.name, badge, str(s.returncode), f"{s.elapsed_seconds:.2f}s", s.command)
+    console.print(tbl)
+    console.print(f"[dim]结构化脱敏日志已追加至：{summary.log_file}[/dim]")
+
+    if summary.audit_alert_required:
+        console.print(f"\n[bold red]⚠ ACTION_REQUIRED（四句话审计复核提醒）：{summary.audit_alert_message}[/bold red]")
+
+    if summary.status == "failed":
+        raise typer.Exit(code=1)
+
+
+@schedule_app.command("export")
+def schedule_export(
+    out_dir: str | None = typer.Option(
+        None,
+        "--out-dir",
+        help="launchd plist 导出目录（默认 bruce-observer/scripts/launchd）",
+    ),
+    install: bool = typer.Option(
+        False,
+        "--install",
+        help="额外复制到 ~/Library/LaunchAgents/（默认关闭，保持非侵入）",
+    ),
+) -> None:
+    """生成日频/周频/双周三套零密钥 macOS launchd 定时任务配置。"""
+    cfg = load_config()
+    dest = Path(out_dir).expanduser().resolve() if out_dir else None
+    written = export_launchd_plists(cfg, out_dir=dest, install_to_user_agents=install)
+
+    tbl = Table(title="macOS launchd 分级定时任务配置清单（零密钥嵌入）")
+    tbl.add_column("周期层级", style="bold")
+    tbl.add_column("Label")
+    tbl.add_column("触发计划")
+    tbl.add_column("导出文件路径")
+    schedules_cn = {
+        "daily": "周一至周五 16:30",
+        "weekly": "每周六 10:00",
+        "biweekly": "每月 1 / 15 / 28 日 10:30",
+    }
+    for tier in VALID_TIERS:
+        tbl.add_row(tier, LAUNCHD_LABELS[tier], schedules_cn[tier], str(written[tier]))
+    console.print(tbl)
+
+    if install:
+        console.print("[bold green]已复制到 ~/Library/LaunchAgents/。可使用以下 macOS 命令按需启用或停用：[/bold green]")
+        for tier in VALID_TIERS:
+            lbl = LAUNCHD_LABELS[tier]
+            console.print(f"  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{lbl}.plist")
+    else:
+        console.print(
+            "[dim]当前采用非侵入导出模式（未写入 ~/Library/LaunchAgents/）。确认配置无误后可加 `--install` 复制，或使用 `/schedule` 托管。[/dim]"
+        )
 
 
 if __name__ == "__main__":
