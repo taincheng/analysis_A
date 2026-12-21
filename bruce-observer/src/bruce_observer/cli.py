@@ -22,6 +22,7 @@ from bruce_observer.config import load_config
 from bruce_observer.db import BruceDB
 from bruce_observer.engines.l1_environment import compute_l1_environment, load_policy_anchors_from_db, lookup_policy_anchor
 from bruce_observer.engines.l2_futures_basis import compute_l2_if_basis, sync_futures_if_data
+from bruce_observer.engines.l2_structure import compute_l2_structure_all
 from bruce_observer.engines.l3_microstructure import compute_l3_market_microstructure
 from bruce_observer.engines.l3_options_pcr import compute_l3_options_pcr, sync_options_pcr_data
 from bruce_observer.engines.research import run_l89_empirical_validation
@@ -244,6 +245,11 @@ def sync(
         "-d",
         help="期货/期权回溯自然日天数",
     ),
+    etf_days: int = typer.Option(
+        20,
+        "--etf-days",
+        help="L2 同步时上交所宽基 ETF 公开份额回补交易日数（已入库日期自动增量跳过）",
+    ),
     force_refresh: bool = typer.Option(
         False,
         "--force-refresh",
@@ -315,7 +321,13 @@ def sync(
 
     if "l2" in scopes:
         with BruceDB(cfg) as db:
-            l2_reports = sync_l2_public_structure(db, cfg, write_db=True)
+            l2_reports = sync_l2_public_structure(
+                db,
+                cfg,
+                write_db=True,
+                etf_sse_days=etf_days,
+                force_refresh_etf=force_refresh,
+            )
         _render_probe_reports_table(l2_reports, "L2 结构层公开数据源同步结果")
 
 
@@ -430,12 +442,46 @@ def calc(
                     console.print(tbl_pcr)
 
         if layer_norm in ("l2", "all"):
-            bsum = compute_l2_if_basis(db, cfg)
+            l2sum = compute_l2_structure_all(db, cfg)
+            bsum = l2sum.if_basis
             console.print(
-                f"[bold green]L2 验证一（IF 年化基差率，贴水为正）计算完成[/bold green] | "
-                f"落盘 {bsum.rows_written:,} 行（覆盖 {bsum.contracts_covered} 只 IF 合约） | "
-                f"区间: {bsum.min_date} ~ {bsum.max_date}"
+                f"[bold green]L2 结构层三锚+三验证全部计算完成[/bold green] | "
+                f"锚一估值 {l2sum.valuation.rows_written:,} 行 | 锚二ERP {l2sum.erp.rows_written:,} 行 | "
+                f"锚三国家队 {l2sum.national_team.rows_written:,} 季 | 验证一IF基差 {bsum.rows_written:,} 行 | "
+                f"验证二ETF速率 {l2sum.etf_flow.rows_written:,} 行 | 验证三港股趋势 {l2sum.hk_trend.rows_written:,} 行 | "
+                f"耗时: {l2sum.elapsed_seconds:.2f}s"
             )
+            tbl_l2 = Table(title="最新 L2 结构层三锚 + 三验证摘要（严禁打分制，仅 4 枚举状态）")
+            tbl_l2.add_column("观察项", style="bold")
+            tbl_l2.add_column("最新日期")
+            tbl_l2.add_column("状态", justify="center")
+            tbl_l2.add_column("核心口径与判读依据")
+
+            def _badge(rating: str | None) -> str:
+                r = rating or "N/A"
+                if r == "偏高":
+                    return "[bold red]偏高[/bold red]"
+                if r == "偏低":
+                    return "[bold blue]偏低[/bold blue]"
+                if r == "中性":
+                    return "[bold yellow]中性[/bold yellow]"
+                return "[dim]N/A[/dim]"
+
+            for label, psum in (
+                ("【锚一】全市场估值位置", l2sum.valuation),
+                ("【锚二】股债利差 ERP (双因子)", l2sum.erp),
+                ("【锚三】国家队稳定资金持仓", l2sum.national_team),
+                ("【验证二】宽基 ETF 清洗份额速率", l2sum.etf_flow),
+                ("【验证三】恒生指数 & 恒生科技", l2sum.hk_trend),
+            ):
+                tbl_l2.add_row(
+                    label,
+                    str(psum.max_date) if psum.max_date else "N/A",
+                    _badge(psum.latest_rating),
+                    psum.latest_summary or "尚无数据，请先运行 bruce sync --scope l2",
+                )
+            console.print(tbl_l2)
+
             latest_if = db.conn.execute(
                 """
                 SELECT trade_date, thscode, contract_role, spot_close, futures_close,
@@ -447,7 +493,7 @@ def calc(
                 """
             ).fetchall()
             if latest_if:
-                tbl_if = Table(title="最新交易日 IF 股指期货年化基差率（贴水为正，来源：同花顺金融数据 API）")
+                tbl_if = Table(title="【验证一】最新交易日 IF 股指期货年化基差率（贴水为正，来源：同花顺金融数据 API）")
                 tbl_if.add_column("日期")
                 tbl_if.add_column("合约")
                 tbl_if.add_column("角色")

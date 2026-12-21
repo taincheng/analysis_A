@@ -31,6 +31,11 @@ EXPECTED_CORE_TABLES = {
     "calc_l1_environment",
     "l2_checkup_snapshots",
     "l2_audit_records",
+    "calc_l2_valuation_position",
+    "calc_l2_erp_daily",
+    "calc_l2_national_team_quarterly",
+    "calc_l2_etf_flow_daily",
+    "calc_l2_hk_trend_daily",
 }
 
 
@@ -40,7 +45,11 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
 
     with BruceDB(cfg, bruce_db_path=test_bruce_db, attach_market=True, auto_migrate=True) as db:
         assert db.market_attached
-        assert db.applied_migrations() == ["001_init_core", "002_l1_l2_schema"]
+        assert db.applied_migrations() == [
+            "001_init_core",
+            "002_l1_l2_schema",
+            "003_l2_derived_tables",
+        ]
 
         tables = {
             row[0]
@@ -56,11 +65,19 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
         # 再次执行 migrate() 必须严格幂等不报错
         second_run = db.migrate()
         assert second_run == []
-        assert db.applied_migrations() == ["001_init_core", "002_l1_l2_schema"]
+        assert db.applied_migrations() == [
+            "001_init_core",
+            "002_l1_l2_schema",
+            "003_l2_derived_tables",
+        ]
 
     # 重新打开同一库文件依然幂等
     with BruceDB(cfg, bruce_db_path=test_bruce_db, attach_market=True, auto_migrate=True) as db:
-        assert db.applied_migrations() == ["001_init_core", "002_l1_l2_schema"]
+        assert db.applied_migrations() == [
+            "001_init_core",
+            "002_l1_l2_schema",
+            "003_l2_derived_tables",
+        ]
 
 
 def test_fuyao_raw_is_strictly_read_only(tmp_path: Path) -> None:

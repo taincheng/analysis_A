@@ -134,6 +134,27 @@ class L1Settings:
 
 
 @dataclass(frozen=True)
+class L2Settings:
+    valuation_high_pct: float = 0.70
+    valuation_low_pct: float = 0.30
+    erp_window_years: int = 10
+    erp_band_sigma: float = 2.0
+    erp_min_coverage_ratio: float = 0.80
+    national_team_change_threshold_pct: float = 1.0
+    national_team_min_consecutive_quarters: int = 2
+    national_team_coverage_drop_ratio: float = 0.60
+    etf_smooth_short_window: int = 5
+    etf_smooth_long_window: int = 20
+    etf_band_sigma: float = 1.5
+    etf_min_band_history_days: int = 20
+    etf_split_ratio_tol: float = 0.02
+    etf_jump_anomaly_threshold: float = 0.35
+    hk_ma_short: int = 60
+    hk_ma_long: int = 120
+    hk_breakout_window: int = 60
+
+
+@dataclass(frozen=True)
 class L3Settings:
     flat_rel_tol: float = 1e-9
     vol_ratio_windows: tuple[int, ...] = (5, 20, 60)
@@ -174,6 +195,7 @@ class AppConfig:
     timezone: str = "Asia/Shanghai"
     api: ApiSettings = field(default_factory=ApiSettings)
     l1: L1Settings = field(default_factory=L1Settings)
+    l2: L2Settings = field(default_factory=L2Settings)
     l3: L3Settings = field(default_factory=L3Settings)
     futures: FuturesSettings = field(default_factory=FuturesSettings)
     options: OptionsSettings = field(default_factory=OptionsSettings)
@@ -284,6 +306,7 @@ def load_config(
     paths = raw.get("paths", {})
     api_raw = raw.get("api", {})
     l1_raw = raw.get("l1", {})
+    l2_raw = raw.get("l2", {})
     l3_raw = raw.get("l3", {})
     fut_raw = raw.get("futures", {})
     opt_raw = raw.get("options", {})
@@ -352,6 +375,25 @@ def load_config(
             hibor_spike_zscore=float(l1_raw.get("hibor_spike_zscore", 2.5)),
             fx_deep_inversion_bp=float(l1_raw.get("fx_deep_inversion_bp", -180.0)),
             fx_hibor_loose_max_pct=float(l1_raw.get("fx_hibor_loose_max_pct", 3.0)),
+        ),
+        l2=L2Settings(
+            valuation_high_pct=float(l2_raw.get("valuation_high_pct", 0.70)),
+            valuation_low_pct=float(l2_raw.get("valuation_low_pct", 0.30)),
+            erp_window_years=int(l2_raw.get("erp_window_years", 10)),
+            erp_band_sigma=float(l2_raw.get("erp_band_sigma", 2.0)),
+            erp_min_coverage_ratio=float(l2_raw.get("erp_min_coverage_ratio", 0.80)),
+            national_team_change_threshold_pct=float(l2_raw.get("national_team_change_threshold_pct", 1.0)),
+            national_team_min_consecutive_quarters=int(l2_raw.get("national_team_min_consecutive_quarters", 2)),
+            national_team_coverage_drop_ratio=float(l2_raw.get("national_team_coverage_drop_ratio", 0.60)),
+            etf_smooth_short_window=int(l2_raw.get("etf_smooth_short_window", 5)),
+            etf_smooth_long_window=int(l2_raw.get("etf_smooth_long_window", 20)),
+            etf_band_sigma=float(l2_raw.get("etf_band_sigma", 1.5)),
+            etf_min_band_history_days=int(l2_raw.get("etf_min_band_history_days", 20)),
+            etf_split_ratio_tol=float(l2_raw.get("etf_split_ratio_tol", 0.02)),
+            etf_jump_anomaly_threshold=float(l2_raw.get("etf_jump_anomaly_threshold", 0.35)),
+            hk_ma_short=int(l2_raw.get("hk_ma_short", 60)),
+            hk_ma_long=int(l2_raw.get("hk_ma_long", 120)),
+            hk_breakout_window=int(l2_raw.get("hk_breakout_window", 60)),
         ),
         l3=L3Settings(
             flat_rel_tol=float(l3_raw.get("flat_rel_tol", 1e-9)),

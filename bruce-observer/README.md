@@ -13,10 +13,11 @@
 | **Phase 1 MVP** | Slice 1.1 ~ 1.6 | **已完成** | 工程脚手架 + 双库只读隔离 + 10 年 L3 微观结构（4,854 行 / 1.6s）+ L89 十年实证报告 + IF 年化基差率（贴水为正）+ 300/500 期权双口径 PCR（530/530 100% 覆盖）+ 零 CDN 单文件离线 HTML 看板 |
 | **Phase 2 全框架** | **Slice 2.1** | **已完成** | `002_l1_l2_schema.sql` 迁移 + L1/L2 公开免费数据源适配器 + 人行官网 OMO 每日净投放直连解析（**19 / 19 序列实盘 PASS**，Fail-Closed 隔离）+ 2020–2026 央行政策利率锚版本表 [policy_rate_anchors.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/policy_rate_anchors.yaml) |
 | **Phase 2 全框架** | **Slice 2.2** | **已完成** | `engines/l1_environment.py` + `bruce calc --layer l1`：幂等装载 11 版政策利率锚（含 `2026-11-02` 隔夜 `1.25%` 锚切换）、沪深 300 PE 5Y/10Y 混频去偏分位、10Y 国债 60D 趋势、DR007 走廊触顶计数、CNH HIBOR Z-score 飙升与 `2025-04+` 汇率范式切换（实盘落盘 3,637 行，2.3s） |
-| **Phase 2 全框架** | Slice 2.3 ~ 2.4 | **待开发** | L2 三锚+三验证管线与双因子 ERP 拆解 → L2 禁打分体检表、四句话自动失效状态机与三层看板升级 |
+| **Phase 2 全框架** | **Slice 2.3** | **已完成** | `003_l2_derived_tables.sql` + `engines/l2_structure.py` + `bruce calc --layer l2`：补齐锚一（总市值/GDP `published_at` 对齐+等权 PE）、锚二（`均值±2σ` 轨+盈利/利率双因子精确拆解）、锚三（汇金+证金同标的交集股数趋势）、验证二（19 只宽基 ETF 拆分/跳变清洗初版，实盘回补 45 交易日 597 行）与验证三（恒指/恒科中期趋势） |
+| **Phase 2 全框架** | Slice 2.4 | **待开发** | L2 禁打分体检表、四句话自动失效状态机与三层看板升级 |
 | **Phase 3 实证与自动化** | Slice 3.1 ~ 3.3 | **待开发** | 19 只宽基 ETF 池标定 → 10 年多层级前瞻回测 → 分级定时调度 |
 
-> **测试回归**：`.venv/bin/pytest -v` **33 / 33 PASS**；上游 `Financial-API/` 保持零修改。
+> **测试回归**：`.venv/bin/pytest -v` **41 / 41 PASS**；上游 `Financial-API/` 保持零修改。
 
 ---
 
@@ -74,5 +75,5 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 
 ## 新会话衔接指令
 
-* **继续落地 Phase 2（Slice 2.3 ~ 2.4）**：
-  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，按切片顺序继续落地 Phase 2 的 Slice 2.3（L2 三锚+三验证管线与双因子 ERP 拆解）与 Slice 2.4（L2 禁打分体检表、四句话自动失效状态机与三层看板升级），每完成一片跑通对应单测与实盘验收。
+* **继续落地 Phase 2（Slice 2.4）**：
+  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，落地 Phase 2 的 Slice 2.4（L2 禁打分体检表引擎、四句话自动失效状态机、`bruce checkup`/`bruce audit` 与完整三层离线 HTML 看板升级），跑通对应单测与实盘验收。

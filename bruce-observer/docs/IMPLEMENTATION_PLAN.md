@@ -138,7 +138,8 @@
 * **目标**：维护 `config/policy_rate_anchors.yaml`（精确记录 7D OMO 调整日及 2024-07 起临时正逆回购 `-20bp/+50bp` 走廊），实现 `engines/l1_environment.py`。
 * **核心产出**：`calc_l1_environment` 表（含沪深 300 5Y/10Y PE 分位、10Y 国债 60D 趋势、DR007 相对政策锚 bp 与触及走廊上限天数、中美利差与 `fx_regime_shift_flag` 2025-04 范式切换提醒、最终环境定性 `偏松 / 紧平衡 / 偏紧 / 数据不足`）。
 
-### Slice 2.3：L2 三锚 + 三验证数据管线与双因子 ERP 拆解
+### [x] Slice 2.3：L2 三锚 + 三验证数据管线与双因子 ERP 拆解
+* **验收结果（2026-12-21 实盘通过）**：落地迁移 [003_l2_derived_tables.sql](file:///Volumes/External/code/analysis_A/bruce-observer/sql/migrations/003_l2_derived_tables.sql)、[l2_structure.py](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/engines/l2_structure.py) 与 [test_l2_structure.py](file:///Volumes/External/code/analysis_A/bruce-observer/tests/test_l2_structure.py)（8/8 PASS，全库 41/41 PASS）；上交所 13 只旗舰 ETF 增量回补至 45 交易日（共 597 行，19/19 池最新覆盖 100%），`bruce calc --layer l2` 实盘 1.98s 完成全部六项计算（锚一估值 352 行、锚二 ERP 150 行、锚三国家队 15 季、验证一 IF 基差 227 行、验证二 ETF 速率 45 行、验证三港股趋势 3,282 行），三项核心防坑单测全部锁死。
 * **目标**：补齐 L2 剩余 5 项（锚一总市值/GDP+等权 PE、锚二 ERP 及盈利/利率双因子拆解与 `均值±2σ` 轨、锚三汇金+证金持股数量与占总股本比例、验证二 ETF 清洗份额初版、验证三恒指/恒科中期趋势）。
 * **核心防坑验收**：
   * 国家队单测验证“股价翻倍但持股不变 $\rightarrow$ 变动为 0”；
@@ -192,3 +193,5 @@
 | 11 | `ak.stock_summary_szse()` 无参默认日期写死为 `'20240830'` 且单位为元 | 提取 `stock_summary_sse()` 的 `报告时间` 传参给深交所并 `÷ 1e8` 换算为亿元，保证沪深 100% 同日同单位对齐 |
 | 12 | `2026-11-02` 央行日常逆回购政策锚由 7 天 `1.40%` 切换为隔夜 `1.25%` | 固化于 `config/policy_rate_anchors.yaml`（［2026］第13号），临时正逆回购走廊同步移至 `[1.05%, 1.75%]`，严禁沿用旧 1.40% 基准 |
 | 13 | `hs300_pe_ttm` 实盘为“历史月频（乐咕）+ 近期日频（中证）”混频序列 | `compute_rolling_pe_percentile` 当窗口中位间隔 `> 5` 天时按自然月归并（每月取最新观测），避免近期日频样本获得 ~20x 权重扭曲分位 |
+| 14 | DuckDB 2.0 `ON CONFLICT DO UPDATE SET` 中不能直接写 `CURRENT_TIMESTAMP` | 统一使用 `EXCLUDED.ingested_at`，避免 DuckDB 将 `CURRENT_TIMESTAMP` 误绑定为表列名 |
+| 15 | 国家队十大股东源表存在跨季披露家数骤降（“挤出前十大”或源表截口差异） | `calc_l2_national_team_quarterly` 以同标的交集持股数量环比与 4 季变动为主判据，绝不使用市值或家数，家数骤降 >40% 时自动触发 `coverage_drop_warning` |

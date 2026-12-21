@@ -581,9 +581,10 @@ def fetch_etf_shares_recent(
     db: BruceDB,
     *,
     sse_days: int = 5,
+    force_refresh: bool = False,
     timeout_seconds: float = 25.0,
 ) -> list[tuple]:
-    """从上交所与深交所官方公开份额接口拉取 19 只宽基 ETF 近期每日原始份额。"""
+    """从上交所与深交所官方公开份额接口拉取 19 只宽基 ETF 每日原始份额（支持增量跳过已入库上交所日期）。"""
     seed_draft_etf_pool(db)
     pool_codes = {
         r[0]
@@ -592,16 +593,37 @@ def fetch_etf_shares_recent(
     sse_tickers = {c.split(".")[0]: c for c in pool_codes if c.endswith(".SH")}
     szse_tickers = {c.split(".")[0]: c for c in pool_codes if c.endswith(".SZ")}
 
+    # 已入库的上交所完整日期（>= 10 只上交所 ETF）默认跳过重复抓取，避免历史回补耗时
+    existing_sse_dates: set[date] = set()
+    if not force_refresh:
+        rows_ex = db.conn.execute(
+            """
+            SELECT trade_date
+            FROM raw_etf_shares_daily
+            WHERE thscode LIKE '%.SH'
+            GROUP BY trade_date
+            HAVING COUNT(*) >= ?
+            """,
+            [max(1, len(sse_tickers) - 2)],
+        ).fetchall()
+        existing_sse_dates = {r[0] for r in rows_ex}
+
     records: dict[tuple[str, date], tuple] = {}
     today_sh = datetime.now(ZoneInfo("Asia/Shanghai")).date()
 
-    # 1. 上交所 ETF 每日份额（倒推近 sse_days 个工作日）
+    # 1. 上交所 ETF 每日份额（倒推近 sse_days 个交易日，已入库日期直接跳过）
     checked_workdays = 0
+    latest_sse_date: date | None = max(existing_sse_dates) if existing_sse_dates else None
     cursor = today_sh
-    for _ in range(max(sse_days * 3, 15)):
+    max_scan_days = max(sse_days * 2 + 20, 20)
+    for _ in range(max_scan_days):
         if checked_workdays >= sse_days:
             break
         if cursor.weekday() >= 5:
+            cursor -= timedelta(days=1)
+            continue
+        if cursor in existing_sse_dates:
+            checked_workdays += 1
             cursor -= timedelta(days=1)
             continue
         dt_str = cursor.strftime("%Y%m%d")
@@ -621,6 +643,8 @@ def fetch_etf_shares_recent(
                     shares = _to_float(r.get("基金份额"))
                     if shares is not None and shares > 0:
                         thscode = sse_tickers[tk]
+                        if latest_sse_date is None or td > latest_sse_date:
+                            latest_sse_date = td
                         records[(thscode, td)] = (
                             thscode,
                             td,
@@ -644,10 +668,9 @@ def fetch_etf_shares_recent(
             max_retries=1,
         )
         if df_szse is not None and not df_szse.empty:
-            snap_dt = today_sh
-            # 优先使用最近已取到的上交所统计日期，防止周末/盘前错位
+            snap_dt = latest_sse_date or today_sh
             if records:
-                snap_dt = max(k[1] for k in records)
+                snap_dt = max(max(k[1] for k in records), snap_dt) if latest_sse_date else max(k[1] for k in records)
             for _, r in df_szse.iterrows():
                 tk = str(r.get("基金代码") or "").strip()
                 if tk not in szse_tickers:
@@ -670,7 +693,7 @@ def fetch_etf_shares_recent(
     except PublicSourceError:
         pass
 
-    if not records:
+    if not records and not existing_sse_dates:
         raise PublicSourceError("上交所与深交所 ETF 份额接口均未返回有效数据")
     return [records[k] for k in sorted(records)]
 
@@ -687,6 +710,7 @@ def sync_l2_public_structure(
     write_db: bool = True,
     national_team_since_year: int = 2023,
     etf_sse_days: int = 5,
+    force_refresh_etf: bool = False,
     hithink_adapter: HithinkRestAdapter | None = None,
 ) -> list[SeriesProbeReport]:
     """逐条同步 L2 结构层公开数据源；单条失败记 etl_runs(failed) 且绝不阻断其余序列。"""
@@ -825,24 +849,39 @@ def sync_l2_public_structure(
     t_etf = time.perf_counter()
     run_etf = db.start_etl_run("sync_public_etf_shares_daily", "上交所/深交所公开份额") if write_db else None
     try:
-        etf_rows = fetch_etf_shares_recent(db, sse_days=etf_sse_days)
+        etf_rows = fetch_etf_shares_recent(
+            db,
+            sse_days=etf_sse_days,
+            force_refresh=force_refresh_etf,
+        )
         written = 0
         if write_db and etf_rows:
             db.conn.execute("BEGIN TRANSACTION")
             db.conn.executemany(
                 """
-                INSERT OR REPLACE INTO raw_etf_shares_daily (
+                INSERT INTO raw_etf_shares_daily (
                     thscode, trade_date, raw_shares, split_adj_factor, adjusted_shares,
                     nav, is_anomaly_flagged, anomaly_reason, source, ingested_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (thscode, trade_date) DO UPDATE SET
+                    raw_shares = EXCLUDED.raw_shares,
+                    nav = COALESCE(EXCLUDED.nav, raw_etf_shares_daily.nav),
+                    source = EXCLUDED.source,
+                    ingested_at = EXCLUDED.ingested_at
                 """,
                 etf_rows,
             )
             db.conn.execute("COMMIT")
             written = len(etf_rows)
         dates = [r[1] for r in etf_rows]
-        max_dt = max(dates) if dates else None
-        min_dt = min(dates) if dates else None
+        if not dates:
+            span = db.conn.execute(
+                "SELECT MIN(trade_date), MAX(trade_date) FROM raw_etf_shares_daily"
+            ).fetchone()
+            min_dt, max_dt = (span[0], span[1]) if span else (None, None)
+        else:
+            max_dt = max(dates)
+            min_dt = min(dates)
         if run_etf is not None:
             db.finish_etl_run(run_etf, status="success", rows_affected=written, as_of_date=max_dt)
         reports.append(
