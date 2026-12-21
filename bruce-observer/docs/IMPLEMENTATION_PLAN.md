@@ -160,7 +160,8 @@
 
 ## Phase 3：参数标定、十年多层级回测与分级自动化
 
-### Slice 3.1：19 只宽基 ETF 代表池与份额变化速率公式标定
+### [x] Slice 3.1：19 只宽基 ETF 代表池与份额变化速率公式标定
+* **验收结果（2026-12-21 实盘通过）**：落地 [etf_pool_19.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/etf_pool_19.yaml)（19 只旗舰宽基覆盖 7 大家族，以 8.98 亿份 `510100.SH` 替换 1.02 亿份 `510710.SH`）、[etf_calibration.py](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/engines/etf_calibration.py)、[test_etf_calibration.py](file:///Volumes/External/code/analysis_A/bruce-observer/tests/test_etf_calibration.py)（4/4 PASS，全库 51/51 PASS）及 `bruce calibrate-etf`；实盘增量回补 2021–2026 上深交所官方日频份额（**24,150 行 / 1,445 交易日 / 0 失败日**）及 2015+ 沪深 300 基准（2,907 行），在 36 组网格上证实数据清洗（拦截 33 起拆分/联接跳变，最大原始跳变 150.8%）使推荐参数（`family_balanced / 5D / ±2.0σ`）的 60D 逆向利差由 `-1.46%` 跃升至 **`+2.28%`**（120D 逆向利差 **`+6.70%`**），并落盘 `output/research/etf_pool_19_calibration_report.md` 与 `calibrated_v1` 配置。
 * **目标**：按规模与流动性构建覆盖沪深 300 / 中证 500 / 中证 1000 / 上证 50 / 创业板 / 科创 50 / 中证 A500 的 19 只代表池（`config/etf_pool_19.yaml`），在 2021–2026 历史数据上对比清洗拆分/联接转换前后的逆向指示效度，确定最优平滑窗口与上下轨参数。
 
 ### Slice 3.2：十年多层级前瞻收益与回撤实证回测

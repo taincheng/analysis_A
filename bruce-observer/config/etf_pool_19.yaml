@@ -1,0 +1,135 @@
+schema_version: '1.0'
+calibrated_version: calibrated_v1
+calibrated_at: '2026-12-21'
+calibration_period: 2021-01-04 ~ 2026-12-18
+source: 上海证券交易所 (fund_etf_scale_sse) + 深圳证券交易所 (fund_scale_daily_szse)
+calibration_params:
+  smooth_window: 5
+  band_sigma: 2.0
+  band_lookback_days: 250
+  split_ratio_tol: 0.02
+  jump_anomaly_threshold: 0.35
+  weighting_scheme: family_balanced
+family_weights:
+  hs300: 0.3
+  csi500: 0.15
+  csi1000: 0.15
+  sse50: 0.1
+  chinext: 0.1
+  star50: 0.1
+  a500: 0.1
+etfs:
+- thscode: 510300.SH
+  name: 华泰柏瑞沪深300ETF
+  index_family: hs300
+  weight: 0.09
+  is_active: true
+  note: 全市场规模最大宽基旗舰 ETF
+- thscode: 510310.SH
+  name: 易方达沪深300ETF
+  index_family: hs300
+  weight: 0.075
+  is_active: true
+  note: 低费率机构核心配置池
+- thscode: 510330.SH
+  name: 华夏沪深300ETF
+  index_family: hs300
+  weight: 0.07
+  is_active: true
+  note: 上交所老牌 300 宽基旗舰
+- thscode: 159919.SZ
+  name: 嘉实沪深300ETF
+  index_family: hs300
+  weight: 0.065
+  is_active: true
+  note: 深交所最大沪深 300 宽基旗舰
+- thscode: 510500.SH
+  name: 南方中证500ETF
+  index_family: csi500
+  weight: 0.065
+  is_active: true
+  note: 中证 500 绝对龙头旗舰
+- thscode: 159922.SZ
+  name: 嘉实中证500ETF
+  index_family: csi500
+  weight: 0.045
+  is_active: true
+  note: 深交所中证 500 旗舰
+- thscode: 512500.SH
+  name: 华夏中证500ETF
+  index_family: csi500
+  weight: 0.04
+  is_active: true
+  note: 上交所中证 500 核心代表
+- thscode: 512100.SH
+  name: 南方中证1000ETF
+  index_family: csi1000
+  weight: 0.065
+  is_active: true
+  note: 中证 1000 龙头旗舰
+- thscode: 560010.SH
+  name: 广发中证1000ETF
+  index_family: csi1000
+  weight: 0.045
+  is_active: true
+  note: 上交所中证 1000 高流动性代表
+- thscode: 159845.SZ
+  name: 华夏中证1000ETF
+  index_family: csi1000
+  weight: 0.04
+  is_active: true
+  note: 深交所中证 1000 核心代表
+- thscode: 510050.SH
+  name: 华夏上证50ETF
+  index_family: sse50
+  weight: 0.075
+  is_active: true
+  note: A 股首只宽基 ETF、权重风向标
+- thscode: 510100.SH
+  name: 易方达上证50ETF
+  index_family: sse50
+  weight: 0.025
+  is_active: true
+  note: 上交所第二大老牌上证 50 宽基（替代原 1 亿份小规模 510710.SH）
+- thscode: 159915.SZ
+  name: 易方达创业板ETF
+  index_family: chinext
+  weight: 0.065
+  is_active: true
+  note: 创业板成长风格核心旗舰
+- thscode: 159949.SZ
+  name: 华安创业板50ETF
+  index_family: chinext
+  weight: 0.035
+  is_active: true
+  note: 创业板权重高弹性代表
+- thscode: 588000.SH
+  name: 华夏科创50ETF
+  index_family: star50
+  weight: 0.06
+  is_active: true
+  note: 科创板份额最大旗舰
+- thscode: 588080.SH
+  name: 易方达科创50ETF
+  index_family: star50
+  weight: 0.04
+  is_active: true
+  note: 科创 50 第二大旗舰
+- thscode: 563360.SH
+  name: 华泰柏瑞中证A500ETF
+  index_family: a500
+  weight: 0.04
+  is_active: true
+  note: 新一代核心宽基中证 A500 龙头
+- thscode: 159338.SZ
+  name: 国泰中证A500ETF
+  index_family: a500
+  weight: 0.035
+  is_active: true
+  note: 深交所中证 A500 旗舰
+- thscode: 512050.SH
+  name: 华夏中证A500ETF
+  index_family: a500
+  weight: 0.025
+  is_active: true
+  note: 上交所中证 A500 核心代表

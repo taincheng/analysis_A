@@ -23,6 +23,7 @@ from __future__ import annotations
 import calendar
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -30,6 +31,7 @@ from zoneinfo import ZoneInfo
 import akshare as ak
 import pandas as pd
 import requests
+import yaml
 
 from bruce_observer.adapters.base import (
     PublicSourceError,
@@ -60,7 +62,7 @@ DRAFT_ETF_POOL_19: tuple[tuple[str, str, str], ...] = (
     ("159845.SZ", "华夏中证1000ETF", "csi1000"),
     ("560010.SH", "广发中证1000ETF", "csi1000"),
     ("510050.SH", "华夏上证50ETF", "sse50"),
-    ("510710.SH", "博时上证50ETF", "sse50"),
+    ("510100.SH", "易方达上证50ETF", "sse50"),
     ("159915.SZ", "易方达创业板ETF", "chinext"),
     ("159949.SZ", "华安创业板50ETF", "chinext"),
     ("588000.SH", "华夏科创50ETF", "star50"),
@@ -561,8 +563,50 @@ def fetch_national_team_holdings(
     return aggregated
 
 
-def seed_draft_etf_pool(db: BruceDB) -> int:
-    """幂等写入 19 只宽基 ETF 初版池（`ref_etf_pool`，仅在池为空或缺少新代码时补齐）。"""
+def seed_draft_etf_pool(db: BruceDB, config: AppConfig | None = None) -> int:
+    """幂等写入 19 只宽基 ETF 池（优先读取 config/etf_pool_19.yaml，缺省回退至 DRAFT_ETF_POOL_19）。"""
+    cfg = config or load_config()
+    if cfg.etf_pool_path.exists():
+        raw = yaml.safe_load(cfg.etf_pool_path.read_text(encoding="utf-8")) or {}
+        etfs = raw.get("etfs") or []
+        cal_ver = str(raw.get("calibrated_version") or "draft_v0")
+        if etfs:
+            active_codes = {str(e["thscode"]).strip().upper() for e in etfs if e.get("is_active", True)}
+            db.conn.execute("BEGIN TRANSACTION")
+            try:
+                # 停用已从配置池中替换移除的旧代码（如 510710.SH），保留历史份额行不删库
+                existing = [r[0] for r in db.conn.execute("SELECT thscode FROM ref_etf_pool").fetchall()]
+                for old_code in existing:
+                    if old_code not in active_codes:
+                        db.conn.execute("UPDATE ref_etf_pool SET is_active = FALSE WHERE thscode = ?", [old_code])
+                for item in etfs:
+                    db.conn.execute(
+                        """
+                        INSERT INTO ref_etf_pool (
+                            thscode, name, index_family, weight, is_active, calibrated_version
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (thscode) DO UPDATE SET
+                            name = EXCLUDED.name,
+                            index_family = EXCLUDED.index_family,
+                            weight = EXCLUDED.weight,
+                            is_active = EXCLUDED.is_active,
+                            calibrated_version = EXCLUDED.calibrated_version
+                        """,
+                        [
+                            str(item["thscode"]).strip().upper(),
+                            str(item["name"]).strip(),
+                            str(item["index_family"]).strip(),
+                            float(item.get("weight", 1.0)),
+                            bool(item.get("is_active", True)),
+                            cal_ver,
+                        ],
+                    )
+                db.conn.execute("COMMIT")
+            except Exception:
+                db.conn.execute("ROLLBACK")
+                raise
+            return len(active_codes)
+
     db.conn.execute("BEGIN TRANSACTION")
     for code, name, family in DRAFT_ETF_POOL_19:
         db.conn.execute(
@@ -575,6 +619,302 @@ def seed_draft_etf_pool(db: BruceDB) -> int:
         )
     db.conn.execute("COMMIT")
     return len(DRAFT_ETF_POOL_19)
+
+
+def sync_csi300_long_history(
+    db: BruceDB,
+    config: AppConfig | None = None,
+    *,
+    start_date: date = date(2015, 1, 1),
+    timeout_seconds: float = 25.0,
+) -> int:
+    """从新浪财经 `index_zh_daily_sina('sh000300')` 补齐 2015–2026 沪深 300 长期日线至 `raw_index_daily`。
+
+    采用 `INSERT OR IGNORE` 保留同花顺官方近端日线优先权，同时为 Phase 3 标定与 10 年回测提供完整基准。
+    """
+    run_id = db.start_etl_run("sync_public_csi300_long_history", "新浪财经指数 (index_zh_daily_sina sh000300)")
+    try:
+        df = call_with_timeout_and_retry(
+            lambda: ak.index_zh_daily_sina(symbol="sh000300"),
+            timeout_seconds=timeout_seconds,
+        )
+        if df is None or df.empty:
+            raise PublicSourceError("index_zh_daily_sina('sh000300') 返回空表")
+
+        rows: list[tuple[Any, ...]] = []
+        for _, r in df.iterrows():
+            dt = _to_date(r.get("date"))
+            cl = _to_float(r.get("close"))
+            if dt is None or dt < start_date or cl is None or cl <= 0:
+                continue
+            rows.append(
+                (
+                    "000300.SH",
+                    dt,
+                    _to_float(r.get("open")),
+                    _to_float(r.get("high")),
+                    _to_float(r.get("low")),
+                    cl,
+                    _to_float(r.get("volume")),
+                    None,
+                    "新浪财经指数 (index_zh_daily_sina sh000300)",
+                )
+            )
+        if rows:
+            db.conn.execute("BEGIN TRANSACTION")
+            try:
+                db.conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO raw_index_daily (
+                        thscode, trade_date, open, high, low, close, volume, amount, source, ingested_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    """,
+                    rows,
+                )
+                db.conn.execute("COMMIT")
+            except Exception:
+                db.conn.execute("ROLLBACK")
+                raise
+        max_dt = max(r[1] for r in rows) if rows else None
+        db.finish_etl_run(run_id, status="success", rows_affected=len(rows), as_of_date=max_dt)
+        return len(rows)
+    except Exception as exc:
+        db.finish_etl_run(run_id, status="failed", rows_affected=0, error_message=f"{type(exc).__name__}: {exc}")
+        raise
+
+
+def backfill_etf_shares_history(
+    db: BruceDB,
+    config: AppConfig | None = None,
+    *,
+    start_date: date = date(2021, 1, 1),
+    end_date: date | None = None,
+    max_workers: int = 6,
+    sse_step_days: int = 1,
+    timeout_seconds: float = 25.0,
+) -> dict[str, Any]:
+    """增量回补 19 只宽基 ETF 在 `start_date ~ end_date` 的上交所 + 深交所官方日频份额。
+
+    - 深交所（6 只）：调用 `ak.fund_scale_daily_szse` 按 150 天分片批量拉取全量日频历史；
+    - 上交所（13 只）：基于 A 股交易日历跳过已入库日期，并发拉取缺失日期并按批落盘，断点续传不丢进度。
+    """
+    cfg = config or load_config()
+    seed_draft_etf_pool(db, cfg)
+    eff_end = end_date or datetime.now(ZoneInfo(cfg.timezone)).date()
+    run_id = db.start_etl_run("backfill_etf_shares_history", "上交所(fund_etf_scale_sse) + 深交所(fund_scale_daily_szse)")
+
+    pool_codes = {
+        r[0]
+        for r in db.conn.execute("SELECT thscode FROM ref_etf_pool WHERE is_active = TRUE").fetchall()
+    }
+    sse_tickers = {c.split(".")[0]: c for c in pool_codes if c.endswith(".SH")}
+    szse_tickers = {c.split(".")[0]: c for c in pool_codes if c.endswith(".SZ")}
+
+    szse_written = 0
+    sse_written = 0
+    sse_days_fetched = 0
+    sse_days_failed = 0
+
+    def _upsert_batch(batch_rows: list[tuple[Any, ...]]) -> int:
+        if not batch_rows:
+            return 0
+        db.conn.execute("BEGIN TRANSACTION")
+        try:
+            db.conn.executemany(
+                """
+                INSERT INTO raw_etf_shares_daily (
+                    thscode, trade_date, raw_shares, split_adj_factor, adjusted_shares,
+                    nav, is_anomaly_flagged, anomaly_reason, source, ingested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (thscode, trade_date) DO UPDATE SET
+                    raw_shares = EXCLUDED.raw_shares,
+                    nav = COALESCE(EXCLUDED.nav, raw_etf_shares_daily.nav),
+                    source = EXCLUDED.source,
+                    ingested_at = EXCLUDED.ingested_at
+                """,
+                batch_rows,
+            )
+            db.conn.execute("COMMIT")
+            return len(batch_rows)
+        except Exception:
+            db.conn.execute("ROLLBACK")
+            raise
+
+    try:
+        # 1. 深交所历史日频份额（按 150 自然日分片，跳过已完整覆盖的区间）
+        existing_szse_dates = {
+            r[0]
+            for r in db.conn.execute(
+                """
+                SELECT trade_date FROM raw_etf_shares_daily
+                WHERE thscode LIKE '%.SZ' AND trade_date BETWEEN ? AND ?
+                GROUP BY trade_date
+                HAVING COUNT(*) >= 3
+                """,
+                [start_date, eff_end],
+            ).fetchall()
+        }
+        cur_s = start_date
+        while cur_s <= eff_end:
+            cur_e = min(eff_end, cur_s + timedelta(days=150))
+            # 若该区间已有 >= 80 个深交所交易日（约 5 个月），视为已回补跳过
+            in_range_cnt = sum(1 for d in existing_szse_dates if cur_s <= d <= cur_e)
+            expected_approx = max(1, int((cur_e - cur_s).days * 0.62))
+            if in_range_cnt < expected_approx * 0.85:
+                s_str = cur_s.strftime("%Y%m%d")
+                e_str = cur_e.strftime("%Y%m%d")
+                try:
+                    df_sz = call_with_timeout_and_retry(
+                        lambda a=s_str, b=e_str: ak.fund_scale_daily_szse(start_date=a, end_date=b, symbol="ETF"),
+                        timeout_seconds=max(timeout_seconds, 35.0),
+                        max_retries=2,
+                    )
+                    if df_sz is not None and not df_sz.empty:
+                        sub_sz = df_sz[df_sz["基金代码"].isin(szse_tickers.keys())]
+                        chunk_rows: list[tuple[Any, ...]] = []
+                        for _, r in sub_sz.iterrows():
+                            tk = str(r["基金代码"]).strip()
+                            td = _to_date(r["日期"])
+                            sh = _to_float(r["基金份额"])
+                            if td is not None and sh is not None and sh > 0:
+                                chunk_rows.append(
+                                    (
+                                        szse_tickers[tk],
+                                        td,
+                                        sh,
+                                        1.0,
+                                        sh,
+                                        None,
+                                        False,
+                                        None,
+                                        "深圳证券交易所历史日频份额 (fund_scale_daily_szse)",
+                                    )
+                                )
+                        szse_written += _upsert_batch(chunk_rows)
+                except PublicSourceError:
+                    pass
+            cur_s = cur_e + timedelta(days=1)
+
+        # 2. 获取精确 A 股交易日历（优先读只读 fuyao_raw.v_daily，避免向节假日发空请求）
+        if db.market_attached:
+            cal_dates = [
+                r[0]
+                for r in db.conn.execute(
+                    """
+                    SELECT DISTINCT date FROM fuyao_raw.v_daily
+                    WHERE date BETWEEN ? AND ?
+                    ORDER BY date ASC
+                    """,
+                    [start_date, eff_end],
+                ).fetchall()
+            ]
+        else:
+            cal_dates = []
+            c = start_date
+            while c <= eff_end:
+                if c.weekday() < 5:
+                    cal_dates.append(c)
+                c += timedelta(days=1)
+
+        if sse_step_days > 1 and cal_dates:
+            cal_dates = cal_dates[::sse_step_days] + ([cal_dates[-1]] if cal_dates[-1] != cal_dates[::sse_step_days][-1] else [])
+
+        # 检查哪些交易日尚未完整覆盖池内上交所 ETF（2021 年尚无 A500 等新基，>= 6 只即视为该日已回补；2025+ 需 >= 11 只）
+        sse_counts = dict(
+            db.conn.execute(
+                """
+                SELECT trade_date, COUNT(*)
+                FROM raw_etf_shares_daily
+                WHERE thscode IN (SELECT thscode FROM ref_etf_pool WHERE is_active = TRUE AND thscode LIKE '%.SH')
+                  AND trade_date BETWEEN ? AND ?
+                GROUP BY trade_date
+                """,
+                [start_date, eff_end],
+            ).fetchall()
+        )
+        missing_sse_dates = [
+            d
+            for d in cal_dates
+            if sse_counts.get(d, 0) < (11 if d >= date(2025, 1, 1) else 6)
+        ]
+
+        def _fetch_one_sse_day(target_dt: date) -> tuple[date, list[tuple[Any, ...]], bool]:
+            dt_str = target_dt.strftime("%Y%m%d")
+            try:
+                df_day = call_with_timeout_and_retry(
+                    lambda s=dt_str: ak.fund_etf_scale_sse(date=s),
+                    timeout_seconds=18.0,
+                    max_retries=1,
+                )
+                if df_day is None or df_day.empty:
+                    return target_dt, [], True
+                sub_day = df_day[df_day["基金代码"].astype(str).str.strip().isin(sse_tickers.keys())]
+                day_rows: list[tuple[Any, ...]] = []
+                for _, r in sub_day.iterrows():
+                    tk = str(r["基金代码"]).strip()
+                    td = _to_date(r.get("统计日期")) or target_dt
+                    sh = _to_float(r.get("基金份额"))
+                    if sh is not None and sh > 0:
+                        day_rows.append(
+                            (
+                                sse_tickers[tk],
+                                td,
+                                sh,
+                                1.0,
+                                sh,
+                                None,
+                                False,
+                                None,
+                                "上海证券交易所公开份额 (fund_etf_scale_sse)",
+                            )
+                        )
+                return target_dt, day_rows, True
+            except PublicSourceError:
+                return target_dt, [], False
+
+        # 分批并发抓取并每 60 天落盘一次（断点续传）
+        batch_size = 60
+        for b_start in range(0, len(missing_sse_dates), batch_size):
+            chunk_dates = missing_sse_dates[b_start : b_start + batch_size]
+            pending_rows: list[tuple[Any, ...]] = []
+            with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+                futs = [pool.submit(_fetch_one_sse_day, d) for d in chunk_dates]
+                for fut in as_completed(futs):
+                    _, d_rows, ok = fut.result()
+                    if ok:
+                        sse_days_fetched += 1
+                        pending_rows.extend(d_rows)
+                    else:
+                        sse_days_failed += 1
+            sse_written += _upsert_batch(pending_rows)
+
+        total_rows, n_dates, min_dt, max_dt = db.conn.execute(
+            """
+            SELECT COUNT(*), COUNT(DISTINCT trade_date), MIN(trade_date), MAX(trade_date)
+            FROM raw_etf_shares_daily
+            WHERE thscode IN (SELECT thscode FROM ref_etf_pool WHERE is_active = TRUE)
+            """
+        ).fetchone()
+        db.finish_etl_run(
+            run_id,
+            status="success" if sse_days_failed == 0 else "partial",
+            rows_affected=szse_written + sse_written,
+            as_of_date=max_dt,
+            error_message=f"sse_days_failed={sse_days_failed}" if sse_days_failed else None,
+        )
+        return {
+            "szse_rows_written": szse_written,
+            "sse_rows_written": sse_written,
+            "sse_days_fetched": sse_days_fetched,
+            "sse_days_failed": sse_days_failed,
+            "total_pool_rows": int(total_rows),
+            "total_dates": int(n_dates),
+            "min_date": min_dt,
+            "max_date": max_dt,
+        }
+    except Exception as exc:
+        db.finish_etl_run(run_id, status="failed", rows_affected=szse_written + sse_written, error_message=f"{type(exc).__name__}: {exc}")
+        raise
 
 
 def fetch_etf_shares_recent(

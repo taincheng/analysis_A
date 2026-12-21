@@ -192,6 +192,7 @@ class AppConfig:
     node24_bin_dir: Path
     hithink_cli_bin: Path
     policy_anchors_path: Path = Path("config/policy_rate_anchors.yaml")
+    etf_pool_path: Path = Path("config/etf_pool_19.yaml")
     timezone: str = "Asia/Shanghai"
     api: ApiSettings = field(default_factory=ApiSettings)
     l1: L1Settings = field(default_factory=L1Settings)
@@ -351,6 +352,10 @@ def load_config(
         ),
         policy_anchors_path=_resolve_path(
             paths.get("policy_anchors", "config/policy_rate_anchors.yaml"),
+            root,
+        ),
+        etf_pool_path=_resolve_path(
+            paths.get("etf_pool_19", "config/etf_pool_19.yaml"),
             root,
         ),
         timezone=str(tz_raw.get("name", "Asia/Shanghai")),

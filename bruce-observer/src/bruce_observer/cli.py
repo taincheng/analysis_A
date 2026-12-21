@@ -17,9 +17,14 @@ from bruce_observer.adapters.base import SeriesProbeReport
 from bruce_observer.adapters.hithink_cli import HithinkCliAdapter
 from bruce_observer.adapters.hithink_rest import HithinkRestAdapter
 from bruce_observer.adapters.macro_public import sync_l1_public_macro
-from bruce_observer.adapters.structure_public import sync_l2_public_structure
+from bruce_observer.adapters.structure_public import (
+    backfill_etf_shares_history,
+    sync_csi300_long_history,
+    sync_l2_public_structure,
+)
 from bruce_observer.config import load_config
 from bruce_observer.db import BruceDB
+from bruce_observer.engines.etf_calibration import run_etf_pool_calibration
 from bruce_observer.engines.l1_environment import compute_l1_environment, load_policy_anchors_from_db, lookup_policy_anchor
 from bruce_observer.engines.l2_checkup import (
     AuditRecord,
@@ -653,6 +658,97 @@ def calc(
                 console.print(f"[dim]判读依据：{rationale}[/dim]")
             else:
                 console.print("[yellow]尚无 L1 公开宏观数据，请先运行 `bruce sync --scope l1`。[/yellow]")
+
+
+@app.command("calibrate-etf")
+def calibrate_etf(
+    start_date: str = typer.Option(
+        "2021-01-01",
+        "--start",
+        help="历史标定起始日期（YYYY-MM-DD，默认 2021-01-01）",
+    ),
+    backfill: bool = typer.Option(
+        True,
+        "--backfill/--no-backfill",
+        help="标定前是否增量回补上深交所 ETF 历史份额与沪深 300 长期日线",
+    ),
+    sse_step_days: int = typer.Option(
+        1,
+        "--sse-step",
+        help="上交所历史回补步长（1=全量日频，5=每周采样快速模式）",
+    ),
+    apply_params: bool = typer.Option(
+        False,
+        "--apply",
+        help="将标定最优窗口与轨道参数写回 config/etf_pool_19.yaml 并重算 calc_l2_etf_flow_daily",
+    ),
+) -> None:
+    """Phase 3 Slice 3.1：在 2021–2026 历史数据上标定 19 只宽基 ETF 池清洗前后逆向效度与最优参数。"""
+    try:
+        parsed_start = date.fromisoformat(start_date.strip())
+    except ValueError:
+        console.print(f"[bold red]无效起始日期格式: {start_date}[/bold red]，请使用 YYYY-MM-DD")
+        raise typer.Exit(code=2)
+
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        if backfill:
+            console.print(f"[cyan]正在补齐 2015+ 沪深 300 基准日线并增量回补 {parsed_start} 至今 19 只宽基 ETF 官方份额...[/cyan]")
+            idx_n = sync_csi300_long_history(db, cfg)
+            bf = backfill_etf_shares_history(
+                db,
+                cfg,
+                start_date=parsed_start,
+                sse_step_days=max(1, sse_step_days),
+            )
+            console.print(
+                f"[bold green]历史回补完成[/bold green] | 000300.SH +{idx_n:,} 行 | "
+                f"深交所 +{bf['szse_rows_written']:,} 行 | 上交所 +{bf['sse_rows_written']:,} 行 "
+                f"（抓取 {bf['sse_days_fetched']} 日，失败 {bf['sse_days_failed']} 日） | "
+                f"池累计 {bf['total_pool_rows']:,} 行 / {bf['total_dates']:,} 交易日 ({bf['min_date']} ~ {bf['max_date']})"
+            )
+
+        summary = run_etf_pool_calibration(
+            db,
+            cfg,
+            start_date=parsed_start,
+            apply_to_yaml=apply_params,
+        )
+
+    tbl = Table(title="Phase 3 Slice 3.1 · 19 只宽基 ETF 份额变化速率历史标定摘要")
+    tbl.add_column("项目", style="bold")
+    tbl.add_column("结果")
+    tbl.add_row("样本区间", f"{summary.sample_start} ~ {summary.sample_end}（{summary.total_trading_days:,} 交易日，{summary.total_etfs_with_data}/19 只 ETF）")
+    tbl.add_row(
+        "清洗异常拦截",
+        f"共 {summary.anomalies_detected} 起（疑似拆分 {summary.split_events_detected} 起 / 联接跳变 {summary.jump_events_detected} 起；"
+        f"清洗前最大单日原始跳变 {summary.max_raw_single_day_distortion_pct:.1f}%）",
+    )
+    if summary.recommended:
+        rec = summary.recommended
+        raw_m = summary.raw_baseline_matched
+        tbl.add_row(
+            "推荐标定参数",
+            f"权重={rec.weighting_scheme} | 平滑窗口={rec.smooth_window}D | 上下轨=±{rec.band_sigma:.1f}σ（250D因果滚窗）",
+        )
+        tbl.add_row(
+            "清洗后逆向效度",
+            f"上轨流入({rec.upper_episodes}波段): 前瞻60D {(rec.upper_fwd_60d_mean or 0)*100:+.2f}% / 120D {(rec.upper_fwd_120d_mean or 0)*100:+.2f}% | "
+            f"下轨流出({rec.lower_episodes}波段): 前瞻60D {(rec.lower_fwd_60d_mean or 0)*100:+.2f}% | "
+            f"60D逆向利差 {(rec.contrarian_spread_60d or 0)*100:+.2f}%",
+        )
+        if raw_m is not None:
+            tbl.add_row(
+                "清洗前对照效度",
+                f"上轨({raw_m.upper_episodes}波段) 60D {(raw_m.upper_fwd_60d_mean or 0)*100:+.2f}% | "
+                f"下轨({raw_m.lower_episodes}波段) 60D {(raw_m.lower_fwd_60d_mean or 0)*100:+.2f}% | "
+                f"60D逆向利差 {(raw_m.contrarian_spread_60d or 0)*100:+.2f}%",
+            )
+    tbl.add_row("标定报告", str(summary.report_path))
+    tbl.add_row("参数网格 CSV", str(summary.csv_path))
+    tbl.add_row("写回配置状态", "已写回 config/etf_pool_19.yaml (calibrated_v1) 并重算验证二" if summary.applied else "只读研究模式（加 --apply 写回）")
+    console.print(tbl)
+    console.print("[dim]免责声明：历史标定结论仅用于参数透明化与统计检验，接近区间 ≠ 已见底/顶，状态描述 ≠ 择时指令。[/dim]")
 
 
 @app.command("verify-l89")

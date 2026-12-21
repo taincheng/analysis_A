@@ -15,9 +15,10 @@
 | **Phase 2 全框架** | **Slice 2.2** | **已完成** | `engines/l1_environment.py` + `bruce calc --layer l1`：幂等装载 11 版政策利率锚（含 `2026-11-02` 隔夜 `1.25%` 锚切换）、沪深 300 PE 5Y/10Y 混频去偏分位、10Y 国债 60D 趋势、DR007 走廊触顶计数、CNH HIBOR Z-score 飙升与 `2025-04+` 汇率范式切换（实盘落盘 3,637 行，2.3s） |
 | **Phase 2 全框架** | **Slice 2.3** | **已完成** | `003_l2_derived_tables.sql` + `engines/l2_structure.py` + `bruce calc --layer l2`：补齐锚一（总市值/GDP `published_at` 对齐+等权 PE）、锚二（`均值±2σ` 轨+盈利/利率双因子精确拆解）、锚三（汇金+证金同标的交集股数趋势）、验证二（19 只宽基 ETF 拆分/跳变清洗初版，实盘回补 45 交易日 597 行）与验证三（恒指/恒科中期趋势） |
 | **Phase 2 全框架** | **Slice 2.4** | **已完成** | `engines/l2_checkup.py` + `bruce checkup [--commit-audit]` / `bruce audit list\|check` + 三层离线看板全面升级（L1 卡片+DR007 利率走廊 SVG+2025-04+ 汇率范式横幅、L2 全 6 项禁打分体检表+79 天截面跨度高亮+ERP ±2σ SVG+四句话审计状态机、L3 与 L89 面板，149.3 KB 零 CDN 零泄露） |
-| **Phase 3 实证与自动化** | Slice 3.1 ~ 3.3 | **待开发** | 19 只宽基 ETF 池标定 → 10 年多层级前瞻回测 → 分级定时调度 |
+| **Phase 3 实证与自动化** | **Slice 3.1** | **已完成** | [etf_pool_19.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/etf_pool_19.yaml)（7 大家族 19 只旗舰 ETF，以 `510100.SH` 替换原小规模 `510710.SH`）+ `engines/etf_calibration.py` + `bruce calibrate-etf`；实盘全量回补 2021–2026 六年官方日频份额（**24,150 行 / 1,445 交易日 / 0 失败日**）与 2015+ 沪深 300 基准，清洗拦截 33 起拆分/联接跳变后将 60D 逆向利差由 `-1.46%` 提升至 **`+2.28%`**（120D 利差 **`+6.70%`**），定稿 `calibrated_v1`（`family_balanced / 5D / ±2.0σ`） |
+| **Phase 3 实证与自动化** | Slice 3.2 ~ 3.3 | **待开发** | 10 年多层级前瞻收益与回撤回测（`bruce backtest`）→ 分级定时调度与可观测性 |
 
-> **测试回归**：`.venv/bin/pytest -v` **47 / 47 PASS**；**Phase 1 MVP 与 Phase 2 全框架均已 100% 落地**；上游 `Financial-API/` 保持零修改。
+> **测试回归**：`.venv/bin/pytest -v` **51 / 51 PASS**；**Phase 1、Phase 2 与 Phase 3 Slice 3.1 均已通过实盘验收**；上游 `Financial-API/` 保持零修改。
 
 ---
 
@@ -54,8 +55,9 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 .venv/bin/bruce audit list
 .venv/bin/bruce audit check
 
-# 6. 运行 L89 额价差十年实证校验（导出 output/research/l89_validation_report.md）
+# 6. 运行研究与标定命令（L89 十年实证 / Slice 3.1 19 只宽基 ETF 池历史标定）
 .venv/bin/bruce verify-l89 --universe sh_sz
+.venv/bin/bruce calibrate-etf --start 2021-01-01 --apply
 
 # 7. 生成完整三层单文件离线 HTML 看板（零外部 CDN、零密钥泄露）
 .venv/bin/bruce report --open
@@ -80,5 +82,5 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 
 ## 新会话衔接指令
 
-* **继续落地 Phase 3（Slice 3.1 ~ 3.3）**：
-  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，按切片顺序推进 Phase 3 的 Slice 3.1（`config/etf_pool_19.yaml` 19 只宽基 ETF 池与速率公式历史标定）、Slice 3.2（10 年多层级前瞻收益与回撤回测 `bruce backtest`）与 Slice 3.3（分级定时调度与可观测性），每完成一片跑通对应单测与实盘验收。
+* **继续落地 Phase 3（Slice 3.2 ~ 3.3）**：
+  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，按切片顺序推进 Phase 3 的 Slice 3.2（`004_research_views.sql` 与 10 年多层级前瞻收益与回撤回测 `bruce backtest`）与 Slice 3.3（分级定时调度与可观测性），每完成一片跑通对应单测与实盘验收。
