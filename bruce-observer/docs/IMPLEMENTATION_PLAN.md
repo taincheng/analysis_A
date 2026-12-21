@@ -118,7 +118,7 @@
 
 ---
 
-## Phase 2：公开免费数据源 + L1 环境层 + L2 禁打分体检表与审计日志
+## Phase 2：公开免费数据源 + L1 环境层 + L2 禁打分体检表与审计日志（已完成 ✅）
 
 ### [x] Slice 2.1：公开免费数据源连通性探针与适配器基座
 * **验收结果（2026-12-18 实盘通过）**：`002_l1_l2_schema.sql` 迁移生效，`bruce probe --layer all` 对 L1 8 条 + L2 11 条共 **19 / 19 序列全部 PASS**（含央行官网 `125475` 一手每日 OMO 公告解析与顺延工作日轧差），`test_public_adapters.py` 6/6 PASS，全库单测 25/25 PASS；同时完成 `config/policy_rate_anchors.yaml` 11 个 2020–2026 央行官方政策锚版本建档。
@@ -146,7 +146,8 @@
   * ERP 单测验证“轨内（$-2\sigma \le \text{ERP} \le +2\sigma$）强制输出 `中性`”；
   * ETF 份额清洗单测验证“1 拆 2 拆分日份额翻倍不产生虚假净流入”。
 
-### Slice 2.4：L2 禁打分体检表引擎、四句话审计状态机与看板升级
+### [x] Slice 2.4：L2 禁打分体检表引擎、四句话审计状态机与看板升级
+* **验收结果（2026-12-21 实盘通过）**：落地 [l2_checkup.py](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/engines/l2_checkup.py)、[test_l2_checkup.py](file:///Volumes/External/code/analysis_A/bruce-observer/tests/test_l2_checkup.py)（5/5 PASS，全库 47/47 PASS）、`bruce checkup [--commit-audit]` / `bruce audit list|check` 与三层离线看板升级（[html_dashboard.py](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/reporting/html_dashboard.py) + [dashboard.html.j2](file:///Volumes/External/code/analysis_A/bruce-observer/src/bruce_observer/reporting/templates/dashboard.html.j2)）；实盘生成 `6/6` 体检快照（`多数一致(中性)`、横截面跨度 `79 天`）、签发首条 `active` 四句话审计记录，并产出 149.3 KB 零 CDN 零泄露三层离线 HTML 看板。
 * **目标**：实现 `engines/l2_checkup.py` 与 `bruce checkup` / `bruce audit` 命令，升级 HTML 看板为完整三层视图。
 * **核心单测（`tests/test_l2_checkup.py`）**：
   1. 校验数据结构中不存在任何 `score` / 数值打分字段；

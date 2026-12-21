@@ -21,6 +21,15 @@ from bruce_observer.adapters.structure_public import sync_l2_public_structure
 from bruce_observer.config import load_config
 from bruce_observer.db import BruceDB
 from bruce_observer.engines.l1_environment import compute_l1_environment, load_policy_anchors_from_db, lookup_policy_anchor
+from bruce_observer.engines.l2_checkup import (
+    AuditRecord,
+    CheckupSnapshot,
+    InvalidationTransition,
+    build_checkup_snapshot_from_db,
+    check_and_update_active_audits,
+    list_audit_records,
+    run_l2_checkup,
+)
 from bruce_observer.engines.l2_futures_basis import compute_l2_if_basis, sync_futures_if_data
 from bruce_observer.engines.l2_structure import compute_l2_structure_all
 from bruce_observer.engines.l3_microstructure import compute_l3_market_microstructure
@@ -33,6 +42,12 @@ app = typer.Typer(
     help="Bruce Observer — 三层资金追踪、市场状态体检与实证研究系统（状态描述 ≠ 择时指令）",
     no_args_is_help=True,
 )
+audit_app = typer.Typer(
+    name="audit",
+    help="L2 四句话标准审计记录查询与自动失效状态检查",
+    no_args_is_help=True,
+)
+app.add_typer(audit_app, name="audit")
 console = Console()
 
 
@@ -526,6 +541,14 @@ def calc(
                 console.print(tbl_if)
             else:
                 console.print("[yellow]尚未同步 IF 期货原始数据，请先运行 `bruce sync --scope futures`。[/yellow]")
+
+            # 每次重算 L2 后顺带评估现有 active 审计记录是否触发自动失效
+            fresh_snap = build_checkup_snapshot_from_db(db, cfg)
+            auto_trs = check_and_update_active_audits(db, fresh_snap, config=cfg)
+            if auto_trs:
+                console.print("[bold red]⚠ 检测到 L2 指标更新触发以下四句话审计记录自动失效：[/bold red]")
+                for tr in auto_trs:
+                    console.print(f"  - {tr.record_id} ({tr.previous_state} → {tr.new_state}): {tr.reason}")
         if layer_norm in ("l1", "all"):
             l1sum = compute_l1_environment(db, cfg)
             console.print(
@@ -675,6 +698,194 @@ def verify_l89(
     console.print("[dim]免责声明：历史统计检验结果不构成投资建议，状态描述 ≠ 择时指令。[/dim]")
 
 
+def _render_checkup_snapshot(snapshot: CheckupSnapshot) -> None:
+    """在终端渲染严格禁打分的 L2 四列体检表。"""
+    span_txt = (
+        f"{snapshot.cross_section_span_days} 天 ({snapshot.min_item_as_of_date} ~ {snapshot.max_item_as_of_date})"
+        if snapshot.cross_section_span_days is not None
+        else "N/A"
+    )
+    span_style = "bold red" if (snapshot.cross_section_span_days or 0) >= 30 else "green"
+    cons_style = {
+        "多数一致(偏高)": "bold red",
+        "多数一致(偏低)": "bold blue",
+        "多数一致(中性)": "bold yellow",
+        "分歧": "bold magenta",
+        "仅观察(覆盖不足)": "dim",
+    }.get(snapshot.consensus_status, "bold")
+
+    tbl = Table(
+        title=f"L2 结构层禁打分体检表（检查日: {snapshot.checkup_date} | 严禁打分制）",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    tbl.add_column("观察点（3锚+3验证）", style="bold")
+    tbl.add_column("区间枚举", justify="center")
+    tbl.add_column("一句话依据（严禁加权打分）")
+    tbl.add_column("数据截点日期", justify="center")
+
+    for it in snapshot.items:
+        badge = {
+            "偏高": "[bold red]偏高[/bold red]",
+            "中性": "[bold yellow]中性[/bold yellow]",
+            "偏低": "[bold blue]偏低[/bold blue]",
+        }.get(it.rating, "[dim]N/A[/dim]")
+        tbl.add_row(
+            f"【{it.role}】{it.name}",
+            badge,
+            it.summary,
+            str(it.as_of_date) if it.as_of_date else "—",
+        )
+    console.print(tbl)
+    console.print(
+        f"[bold]覆盖率[/bold]：{snapshot.valid_count}/6（偏低 {snapshot.low_count} / 中性 {snapshot.neutral_count} / "
+        f"偏高 {snapshot.high_count} / N/A {snapshot.na_count}） | "
+        f"[bold]横截面跨度[/bold]：[{span_style}]{span_txt}[/{span_style}] | "
+        f"[bold]一致性状态[/bold]：[{cons_style}]{snapshot.consensus_status}[/{cons_style}]"
+    )
+
+
+def _render_transitions(transitions: tuple[InvalidationTransition, ...] | list[InvalidationTransition]) -> None:
+    if not transitions:
+        return
+    console.print("\n[bold red]⚠ 自动失效状态机触发以下状态迁移：[/bold red]")
+    for tr in transitions:
+        console.print(
+            f"  • [bold]{tr.record_id}[/bold]：{tr.previous_state} → [bold red]{tr.new_state}[/bold red] | "
+            f"原因：{tr.reason}"
+        )
+
+
+def _render_audit_table(records: list[AuditRecord], title: str) -> None:
+    if not records:
+        console.print("[yellow]尚无四句话审计记录。可运行 `bruce checkup --commit-audit` 签发首条记录。[/yellow]")
+        return
+    tbl = Table(title=title, show_header=True, header_style="bold cyan")
+    tbl.add_column("记录 ID", style="bold")
+    tbl.add_column("签发日")
+    tbl.add_column("状态", justify="center")
+    tbl.add_column("期限窗口")
+    tbl.add_column("【状态】与【依据】摘要")
+    tbl.add_column("失效/归档说明")
+
+    for rec in records:
+        st_badge = {
+            "active": "[bold green]active[/bold green]",
+            "invalidated": "[bold red]invalidated[/bold red]",
+            "expired": "[dim]expired[/dim]",
+        }.get(rec.lifecycle_state, rec.lifecycle_state)
+        summary_txt = f"{rec.sentence_1_status}\n{rec.sentence_3_evidence}"
+        inv_txt = rec.invalidation_reason or ("—" if rec.lifecycle_state == "active" else "已归档")
+        if rec.superseded_by_record_id:
+            inv_txt += f"\n(由 {rec.superseded_by_record_id} 替代)"
+        tbl.add_row(
+            rec.record_id,
+            str(rec.created_date),
+            st_badge,
+            f"{rec.horizon_days_min}-{rec.horizon_days_max}d",
+            summary_txt,
+            inv_txt,
+        )
+    console.print(tbl)
+
+
+@app.command("checkup")
+def checkup(
+    checkup_date: str | None = typer.Option(
+        None,
+        "--date",
+        help="体检截点日期（YYYY-MM-DD，默认取最新有效截点）",
+    ),
+    commit_audit: bool = typer.Option(
+        False,
+        "--commit-audit",
+        help="将本次体检快照按四句话标准协议正式签发写入 l2_audit_records",
+    ),
+) -> None:
+    """生成 L2 禁打分体检表，自动检查活跃审计记录是否失效，可选签发新四句话记录。"""
+    parsed_date: date | None = None
+    if checkup_date:
+        try:
+            parsed_date = date.fromisoformat(checkup_date.strip())
+        except ValueError:
+            console.print(f"[bold red]无效日期格式: {checkup_date}[/bold red]，请使用 YYYY-MM-DD")
+            raise typer.Exit(code=2)
+
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        res = run_l2_checkup(db, cfg, checkup_date=parsed_date, commit_audit=commit_audit)
+
+    _render_checkup_snapshot(res.snapshot)
+    _render_transitions(res.transitions)
+
+    if res.committed_record is not None:
+        rec = res.committed_record
+        console.print(f"\n[bold green]✔ 已签发四句话标准审计记录：{rec.record_id}（lifecycle=active）[/bold green]")
+        console.print(f"  1. {rec.sentence_1_status}")
+        console.print(f"  2. {rec.sentence_2_horizon}")
+        console.print(f"  3. {rec.sentence_3_evidence}")
+        console.print(f"  4. {rec.sentence_4_invalidation}")
+    else:
+        console.print("\n[bold cyan]四句话标准审计记录预览（附加 --commit-audit 即可正式落库签发）：[/bold cyan]")
+        for i, line in enumerate(res.preview_sentences, start=1):
+            console.print(f"  {i}. {line}")
+        if res.active_records:
+            console.print(
+                f"[dim]当前生效中的审计记录：{', '.join(r.record_id for r in res.active_records)}[/dim]"
+            )
+    console.print("[dim]免责声明：本表仅说明记录质量与当前位置状态，不构成任何投资建议或买卖依据。[/dim]")
+
+
+@audit_app.command("list")
+def audit_list(
+    limit: int = typer.Option(20, "--limit", "-n", help="最多展示条数"),
+    active_only: bool = typer.Option(False, "--active", help="仅查看当前 active 记录"),
+) -> None:
+    """查看历史 L2 四句话审计记录与失效/到期状态。"""
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        records = list_audit_records(db, only_active=active_only, limit=limit)
+    _render_audit_table(records, "L2 四句话标准审计记录台账 (l2_audit_records)")
+
+
+@audit_app.command("check")
+def audit_check(
+    check_date: str | None = typer.Option(
+        None,
+        "--date",
+        help="用于失效校验的评估日期（YYYY-MM-DD，默认取最新截点）",
+    ),
+) -> None:
+    """针对最新 L2 体检快照逐条评估所有 active 审计记录是否触发自动失效或到期。"""
+    parsed_date: date | None = None
+    if check_date:
+        try:
+            parsed_date = date.fromisoformat(check_date.strip())
+        except ValueError:
+            console.print(f"[bold red]无效日期格式: {check_date}[/bold red]，请使用 YYYY-MM-DD")
+            raise typer.Exit(code=2)
+
+    cfg = load_config()
+    with BruceDB(cfg) as db:
+        snap = build_checkup_snapshot_from_db(db, cfg, checkup_date=parsed_date)
+        transitions = check_and_update_active_audits(
+            db,
+            snap,
+            current_date=parsed_date or snap.checkup_date,
+            config=cfg,
+        )
+        active = list_audit_records(db, only_active=True, limit=20)
+
+    if transitions:
+        _render_transitions(transitions)
+    else:
+        console.print(
+            f"[bold green]所有 active 审计记录均未触发失效或到期条件[/bold green]（当前活跃 {len(active)} 条，评估日 {parsed_date or snap.checkup_date}）。"
+        )
+    if active:
+        _render_audit_table(active, "当前仍生效的审计记录 (active)")
+
+
 @app.command("report")
 def report(
     report_date: str | None = typer.Option(
@@ -704,7 +915,8 @@ def report(
     console.print(
         f"[bold green]离线 HTML 看板已生成[/bold green] | "
         f"文件: {res.output_path} | 大小: {res.size_bytes / 1024:.1f} KB | "
-        f"截点: L3={res.l3_as_of} / IF={res.if_as_of} / PCR={res.pcr_as_of}"
+        f"截点: L1={res.l1_as_of} / L2={res.l2_valid_count}/6({res.l2_consensus}, 跨度 {res.l2_span_days}d) / "
+        f"L3={res.l3_as_of} / IF={res.if_as_of} / PCR={res.pcr_as_of}"
     )
     console.print("[dim]安全与合规校验已通过：零外部 CDN、零密钥泄露、已标注同花顺金融数据 API 与非投资建议声明。[/dim]")
 

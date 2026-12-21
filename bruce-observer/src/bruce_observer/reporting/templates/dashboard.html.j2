@@ -269,13 +269,15 @@
     <div class="topbar-head">
       <div>
         <h1 class="brand-title">Bruce Observer · 布鲁斯观察法量化追踪看板</h1>
-        <p class="brand-sub">三层资金追踪、市场状态体检与实证研究系统（Phase 1 MVP · 零外部依赖单文件离线版）</p>
+        <p class="brand-sub">三层资金追踪、市场状态体检与实证研究系统（Phase 2 三层全框架 · 零外部依赖单文件离线版）</p>
       </div>
       <div class="pill"><strong>版本</strong> v{{ version }}</div>
     </div>
     <div class="meta-pills">
-      <span class="pill"><strong>数据来源</strong> 同花顺金融数据 API</span>
+      <span class="pill"><strong>数据来源</strong> 同花顺金融数据 API + 人行/CFETS/中债/上深交所/新浪/东财数据中心</span>
       <span class="pill"><strong>报告截点</strong> <span class="num">{{ report_date }}</span></span>
+      <span class="pill"><strong>L1 环境截点</strong> <span class="num">{{ l1_as_of }}</span></span>
+      <span class="pill"><strong>L2 体检</strong> <span class="num">{{ valid_count }}/6</span> · {{ consensus_status }}</span>
       <span class="pill"><strong>L3 微观截点</strong> <span class="num">{{ l3_as_of }}</span>（后复权）</span>
       <span class="pill"><strong>IF 基差截点</strong> <span class="num">{{ if_as_of }}</span>（不复权）</span>
       <span class="pill"><strong>期权 PCR 截点</strong> <span class="num">{{ pcr_as_of }}</span></span>
@@ -286,35 +288,122 @@
     </div>
   </header>
 
-  <!-- 第一层：环境层（Phase 2 待接入） -->
+  <!-- 第一层：环境层（慢变量 · 季度至跨年） -->
   <section class="section">
     <div class="section-header">
       <h2 class="section-title">第一层：环境层（慢变量 · 季度至跨年）</h2>
-      <span class="section-tag">周频更新 · Phase 1 占位，Phase 2 接入公开宏观免费源</span>
+      <span class="section-tag">
+        {% if l1 %}
+          截点 <strong class="num">{{ l1.as_of_date }}</strong> · 综合水位定性：
+          {% if l1.overall_regime == '偏松' %}
+            <span class="badge badge-ok">偏松</span>
+          {% elif l1.overall_regime == '偏紧' %}
+            <span class="badge badge-high">偏紧</span>
+          {% elif l1.overall_regime == '紧平衡' %}
+            <span class="badge badge-neutral">紧平衡</span>
+          {% else %}
+            <span class="badge badge-na">{{ l1.overall_regime }}</span>
+          {% endif %}
+        {% else %}
+          周频更新 · 尚未计算（请运行 bruce sync --scope l1 &amp;&amp; bruce calc --layer l1）
+        {% endif %}
+      </span>
     </div>
+    {% if l1 %}
+    {% if l1.fx_regime_shift %}
+    <div class="disclaimer-bar" style="margin-top:0;margin-bottom:12px;background:var(--blue-bg);border-color:#b9d3ef;color:#184a87;">
+      <strong>2025-04+ 汇率范式切换提醒（fx_regime_shift_flag = TRUE）</strong>：当前呈现「中美利差深度倒挂（{{ l1.cn_us_spread_bp }}）+ 离岸 CNH HIBOR 宽松（{{ l1.cnh_hibor_1w }}）+ 人民币走强（USDCNH {{ l1.usdcnh }}）」，背后由出口顺差与企业结汇主导，老利差范式失效，切忌见倒挂而机械研判汇率单边走弱。
+    </div>
+    {% endif %}
+    <div class="grid-3" style="margin-bottom:14px;">
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title">① 估值 × 利率</h3>
+          <span class="badge badge-neutral">极度左侧背景</span>
+        </div>
+        <div class="kpi-row" style="margin-bottom:6px;">
+          <div class="kpi-box">
+            <div class="kpi-label">沪深 300 PE</div>
+            <div class="kpi-val num">{{ l1.hs300_pe }}</div>
+            <div class="kpi-sub">5Y {{ l1.hs300_pe_pct_5y }} · 10Y {{ l1.hs300_pe_pct_10y }}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">中债 10Y 收益率</div>
+            <div class="kpi-val num">{{ l1.cn_10y_cgb }}</div>
+            <div class="kpi-sub">60D 趋势：{{ l1.cn_10y_trend_60d }}</div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title">② DR007 vs 动态政策锚走廊</h3>
+          <span class="badge badge-dim">{{ l1.anchor_tool }} {{ l1.omo_anchor }}</span>
+        </div>
+        <div class="kpi-row" style="margin-bottom:6px;">
+          <div class="kpi-box">
+            <div class="kpi-label">DR007（20D均 {{ l1.dr007_20d_avg }}）</div>
+            <div class="kpi-val num">{{ l1.dr007 }}</div>
+            <div class="kpi-sub">相对锚 {{ l1.dr007_spread_bp }} · 20D触上限 {{ l1.ceiling_touches }} 次</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">1Y AAA NCD / 5D OMO</div>
+            <div class="kpi-val num" style="font-size:15.5px;">{{ l1.ncd_1y_aaa }}</div>
+            <div class="kpi-sub">走廊 {{ l1.corridor_range }} · 5D OMO {{ l1.omo_net_5d }}</div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title">③ 中美利差 &amp; 离岸汇率</h3>
+          <span class="badge {{ 'badge-low' if l1.fx_regime_shift else 'badge-neutral' }}">{{ '范式切换' if l1.fx_regime_shift else '常规约束' }}</span>
+        </div>
+        <div class="kpi-row" style="margin-bottom:6px;">
+          <div class="kpi-box">
+            <div class="kpi-label">中美 10Y 利差</div>
+            <div class="kpi-val num">{{ l1.cn_us_spread_bp }}</div>
+            <div class="kpi-sub">CN10Y − US10Y</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">USDCNH / HIBOR 1W</div>
+            <div class="kpi-val num" style="font-size:15.5px;">{{ l1.usdcnh }}</div>
+            <div class="kpi-sub">CNH HIBOR 1W: {{ l1.cnh_hibor_1w }}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">DR007 相对动态政策利率锚与临时正/逆回购走廊走势（近 1 年）</h3>
+        <span class="badge badge-ok">生效锚 {{ l1.anchor_effective }} ({{ l1.anchor_regime }})</span>
+      </div>
+      {{ l1_corridor_svg | safe }}
+      <p style="margin:10px 0 0;font-size:12px;color:var(--ink-secondary);">{{ l1.rationale }}</p>
+    </div>
+    {% else %}
     <div class="grid-3">
       <div class="card card-muted">
         <div class="card-head">
           <h3 class="card-title">估值 × 利率</h3>
-          <span class="badge badge-na">N/A（Phase 2 待接入）</span>
+          <span class="badge badge-na">N/A（待同步计算）</span>
         </div>
-        <p style="margin:0;font-size:12.5px;">沪深 300 近 5Y/10Y PE 滚动分位 × 10Y 国债收益率 60D/120D 趋势方向联合定性。</p>
+        <p style="margin:0;font-size:12.5px;">沪深 300 近 5Y/10Y PE 滚动分位 × 10Y 国债收益率 60D 趋势方向联合定性。</p>
       </div>
       <div class="card card-muted">
         <div class="card-head">
           <h3 class="card-title">DR007 vs 政策锚走廊</h3>
-          <span class="badge badge-na">N/A（Phase 2 待接入）</span>
+          <span class="badge badge-na">N/A（待同步计算）</span>
         </div>
-        <p style="margin:0;font-size:12.5px;">挂接 7D OMO 政策利率版本表与临时正逆回购走廊（-20bp / +50bp）及 1Y AAA NCD。</p>
+        <p style="margin:0;font-size:12.5px;">挂接央行政策利率锚版本表与临时正逆回购走廊（-20bp / +50bp）及 1Y AAA NCD。</p>
       </div>
       <div class="card card-muted">
         <div class="card-head">
           <h3 class="card-title">中美利差 &amp; 汇率范式</h3>
-          <span class="badge badge-na">N/A（Phase 2 待接入）</span>
+          <span class="badge badge-na">N/A（待同步计算）</span>
         </div>
         <p style="margin:0;font-size:12.5px;">CN10Y − US10Y、USDCNH 与 CNH HIBOR 异动检测（内建 2025-04 顺差结汇范式提醒）。</p>
       </div>
     </div>
+    {% endif %}
   </section>
 
   <!-- 第二层：结构层（禁打分体检表） -->
@@ -322,9 +411,26 @@
     <div class="section-header">
       <h2 class="section-title">第二层：结构层（中变量 · 2–6 个月 · 严禁打分体检表）</h2>
       <span class="section-tag">
-        覆盖率：<strong class="num">{{ valid_count }} / 6</strong> ·
-        横截面跨度：<strong class="num">0 天</strong>（仅验证一已接入） ·
-        一致性状态：<span class="badge badge-neutral">{{ consensus_status }}</span>
+        覆盖率：<strong class="num">{{ valid_count }} / 6</strong>
+        （偏低 {{ l2_counts.low }} / 中性 {{ l2_counts.neutral }} / 偏高 {{ l2_counts.high }}） ·
+        横截面跨度：
+        {% if span_days is not none %}
+          <strong class="num" style="color:{{ 'var(--red)' if span_days >= 30 else 'var(--green)' }};">{{ span_days }} 天</strong>（{{ span_range_txt }}）
+        {% else %}
+          <strong class="num">N/A</strong>
+        {% endif %} ·
+        一致性状态：
+        {% if consensus_status == '多数一致(偏高)' %}
+          <span class="badge badge-high">{{ consensus_status }}</span>
+        {% elif consensus_status == '多数一致(偏低)' %}
+          <span class="badge badge-low">{{ consensus_status }}</span>
+        {% elif consensus_status == '多数一致(中性)' %}
+          <span class="badge badge-neutral">{{ consensus_status }}</span>
+        {% elif consensus_status == '分歧' %}
+          <span class="badge badge-neutral">{{ consensus_status }}</span>
+        {% else %}
+          <span class="badge badge-na">{{ consensus_status }}</span>
+        {% endif %}
       </span>
     </div>
 
@@ -332,8 +438,8 @@
       <table>
         <thead>
           <tr>
-            <th style="width:26%;">观察点（3 锚 + 3 验证）</th>
-            <th style="width:12%;">区间枚举</th>
+            <th style="width:24%;">观察点（3 锚 + 3 验证）</th>
+            <th style="width:10%;">区间枚举</th>
             <th>一句话依据（严禁打分汇总）</th>
             <th style="width:13%;">数据截点日期</th>
           </tr>
@@ -341,7 +447,10 @@
         <tbody>
           {% for item in checkup_items %}
           <tr class="{{ 'row-pending' if item.phase_pending else '' }}">
-            <td><strong>【{{ item.role }}】</strong> {{ item.name }}</td>
+            <td>
+              <strong>【{{ item.role }}】</strong> {{ item.name }}
+              {% if item.window %}<div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">口径：{{ item.window }}</div>{% endif %}
+            </td>
             <td>
               {% if item.rating == '偏高' %}
                 <span class="badge badge-high">偏高</span>
@@ -353,18 +462,33 @@
                 <span class="badge badge-na">N/A</span>
               {% endif %}
             </td>
-            <td>{{ item.summary }}</td>
+            <td style="font-size:12.5px;">{{ item.summary }}</td>
             <td class="num">{{ item.as_of_date }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
 
+      <!-- 锚二：股债利差 ERP 轨道与双因子拆解图 -->
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+        <div class="card-head">
+          <h3 class="card-title">【锚二】股债利差 ERP（1/全A加权PE − 中债10Y）滚动 ±2σ 轨道与双因子拆解</h3>
+          {% if erp_latest %}
+          <span class="badge {{ 'badge-neutral' if erp_latest.dominant_driver == 'bond_yield' else 'badge-ok' }}">
+            最新 ERP {{ erp_latest.erp_pct }} ({{ erp_latest.zscore }}) · 盈利 {{ erp_latest.ey_contrib }} + 利率 {{ erp_latest.bond_contrib }}
+          </span>
+          {% else %}
+          <span class="badge badge-na">暂无 ERP 历史</span>
+          {% endif %}
+        </div>
+        {{ erp_svg | safe }}
+      </div>
+
       <!-- IF 年化基差率详情与走势 -->
       <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
         <div class="card-head">
           <h3 class="card-title">【验证一】IF 沪深 300 股指期货年化基差率详情（公式：(S − F)/S × 365/DTE，贴水为正）</h3>
-          <span class="badge badge-ok">Phase 1 已就绪 · 来源：同花顺金融数据 API</span>
+          <span class="badge badge-ok">来源：同花顺金融数据 API</span>
         </div>
         {% if latest_if_rows %}
         <table style="margin-bottom:12px;">
@@ -406,13 +530,39 @@
 
       <!-- 底部固定四句话标准审计区块 -->
       <div class="audit-box">
-        <h4>四句话标准审计记录区块（Phase 1 门禁状态 · 覆盖率 &lt; 4/6 强制仅观察）</h4>
+        <div class="card-head" style="margin-bottom:6px;">
+          <h4 style="margin:0;">四句话标准审计记录区块（{{ audit_display.record_id }}）</h4>
+          {% if audit_display.is_committed %}
+            <span class="badge badge-ok">已签发生效 · {{ audit_display.lifecycle_state }} ({{ audit_display.created_date }})</span>
+          {% else %}
+            <span class="badge badge-neutral">实时预览 · 待 --commit-audit 签发</span>
+          {% endif %}
+        </div>
         <ol>
-          <li><strong>【状态】</strong>：当前为 <strong>{{ consensus_status }}</strong>（有效项 {{ valid_count }}/6，未达 4/6 判定门槛，严禁下中期方向性结论）。</li>
-          <li><strong>【期限】</strong>：中期观察窗口 2–3 个月（最长半年，待 Phase 2 补齐三锚与其余两项验证后正式签发审计记录）。</li>
-          <li><strong>【依据】</strong>：仅【验证一】IF 年化基差率已接入实盘数据（截点 {{ if_as_of }}），其余 5 项均如实标注 <code>N/A（Phase 2 待接入）</code>，无填充、无打分。</li>
-          <li><strong>【失效条件】</strong>：当 Phase 2 补齐 6 项数据且覆盖率达到 ≥ 4/6 并出现 ≥ 4 项同向（或任一已评项因截面更新发生评级跳变）时，本观察记录自动失效并重做。</li>
+          {% for sentence in audit_display.sentences %}
+          <li>{{ sentence }}</li>
+          {% endfor %}
         </ol>
+        {% if audit_history %}
+        <details style="margin-top:10px;font-size:12px;">
+          <summary style="cursor:pointer;color:var(--ink-secondary);font-weight:600;">查看近期四句话审计台账与失效记录（{{ audit_history|length }} 条）</summary>
+          <table style="margin-top:8px;font-size:12px;">
+            <thead>
+              <tr><th>记录 ID</th><th>签发日</th><th>状态</th><th>失效/归档说明</th></tr>
+            </thead>
+            <tbody>
+              {% for ah in audit_history %}
+              <tr>
+                <td class="num">{{ ah.record_id }}</td>
+                <td class="num">{{ ah.created_date }}</td>
+                <td><span class="badge {{ 'badge-ok' if ah.lifecycle_state == 'active' else 'badge-high' if ah.lifecycle_state == 'invalidated' else 'badge-na' }}">{{ ah.lifecycle_state }}</span></td>
+                <td>{{ ah.invalidation_reason }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </details>
+        {% endif %}
       </div>
     </div>
   </section>
@@ -607,7 +757,7 @@
   </section>
 
   <footer class="footer">
-    <div>数据来源署名：<strong>同花顺金融数据 API</strong>（本地 10 年全市场 DuckDB 只读挂载 + 期货/期权/指数 REST 接口）</div>
+    <div>数据来源署名：<strong>同花顺金融数据 API</strong>（本地 10 年 A 股只读挂载 + 期货/期权/指数 REST）+ 中国人民银行/CFETS/中债估值中心/中证指数/上深交所/新浪财经/东方财富数据中心公开免费数据</div>
     <div>免责声明：本看板仅提供历史与截点市场状态描述及统计切片，状态描述 ≠ 择时指令，不构成任何投资建议。</div>
   </footer>
 </div>

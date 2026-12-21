@@ -14,10 +14,10 @@
 | **Phase 2 全框架** | **Slice 2.1** | **已完成** | `002_l1_l2_schema.sql` 迁移 + L1/L2 公开免费数据源适配器 + 人行官网 OMO 每日净投放直连解析（**19 / 19 序列实盘 PASS**，Fail-Closed 隔离）+ 2020–2026 央行政策利率锚版本表 [policy_rate_anchors.yaml](file:///Volumes/External/code/analysis_A/bruce-observer/config/policy_rate_anchors.yaml) |
 | **Phase 2 全框架** | **Slice 2.2** | **已完成** | `engines/l1_environment.py` + `bruce calc --layer l1`：幂等装载 11 版政策利率锚（含 `2026-11-02` 隔夜 `1.25%` 锚切换）、沪深 300 PE 5Y/10Y 混频去偏分位、10Y 国债 60D 趋势、DR007 走廊触顶计数、CNH HIBOR Z-score 飙升与 `2025-04+` 汇率范式切换（实盘落盘 3,637 行，2.3s） |
 | **Phase 2 全框架** | **Slice 2.3** | **已完成** | `003_l2_derived_tables.sql` + `engines/l2_structure.py` + `bruce calc --layer l2`：补齐锚一（总市值/GDP `published_at` 对齐+等权 PE）、锚二（`均值±2σ` 轨+盈利/利率双因子精确拆解）、锚三（汇金+证金同标的交集股数趋势）、验证二（19 只宽基 ETF 拆分/跳变清洗初版，实盘回补 45 交易日 597 行）与验证三（恒指/恒科中期趋势） |
-| **Phase 2 全框架** | Slice 2.4 | **待开发** | L2 禁打分体检表、四句话自动失效状态机与三层看板升级 |
+| **Phase 2 全框架** | **Slice 2.4** | **已完成** | `engines/l2_checkup.py` + `bruce checkup [--commit-audit]` / `bruce audit list\|check` + 三层离线看板全面升级（L1 卡片+DR007 利率走廊 SVG+2025-04+ 汇率范式横幅、L2 全 6 项禁打分体检表+79 天截面跨度高亮+ERP ±2σ SVG+四句话审计状态机、L3 与 L89 面板，149.3 KB 零 CDN 零泄露） |
 | **Phase 3 实证与自动化** | Slice 3.1 ~ 3.3 | **待开发** | 19 只宽基 ETF 池标定 → 10 年多层级前瞻回测 → 分级定时调度 |
 
-> **测试回归**：`.venv/bin/pytest -v` **41 / 41 PASS**；上游 `Financial-API/` 保持零修改。
+> **测试回归**：`.venv/bin/pytest -v` **47 / 47 PASS**；**Phase 1 MVP 与 Phase 2 全框架均已 100% 落地**；上游 `Financial-API/` 保持零修改。
 
 ---
 
@@ -49,13 +49,18 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 .venv/bin/bruce calc --layer l2
 .venv/bin/bruce calc --layer l3
 
-# 5. 运行 L89 额价差十年实证校验（导出 output/research/l89_validation_report.md）
+# 5. 运行 L2 禁打分体检表与四句话审计记录（可选签发 / 查看台账 / 失效校验）
+.venv/bin/bruce checkup --commit-audit
+.venv/bin/bruce audit list
+.venv/bin/bruce audit check
+
+# 6. 运行 L89 额价差十年实证校验（导出 output/research/l89_validation_report.md）
 .venv/bin/bruce verify-l89 --universe sh_sz
 
-# 6. 生成单文件离线 HTML 看板（零外部 CDN、零密钥泄露）
+# 7. 生成完整三层单文件离线 HTML 看板（零外部 CDN、零密钥泄露）
 .venv/bin/bruce report --open
 
-# 7. 运行全套单元测试
+# 8. 运行全套单元测试
 .venv/bin/pytest -v
 ```
 
@@ -75,5 +80,5 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 
 ## 新会话衔接指令
 
-* **继续落地 Phase 2（Slice 2.4）**：
-  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，落地 Phase 2 的 Slice 2.4（L2 禁打分体检表引擎、四句话自动失效状态机、`bruce checkup`/`bruce audit` 与完整三层离线 HTML 看板升级），跑通对应单测与实盘验收。
+* **继续落地 Phase 3（Slice 3.1 ~ 3.3）**：
+  > 请阅读 `bruce-observer/README.md`、`bruce-observer/docs/ARCHITECTURE.md`、`bruce-observer/docs/IMPLEMENTATION_PLAN.md`，按切片顺序推进 Phase 3 的 Slice 3.1（`config/etf_pool_19.yaml` 19 只宽基 ETF 池与速率公式历史标定）、Slice 3.2（10 年多层级前瞻收益与回撤回测 `bruce backtest`）与 Slice 3.3（分级定时调度与可观测性），每完成一片跑通对应单测与实盘验收。
