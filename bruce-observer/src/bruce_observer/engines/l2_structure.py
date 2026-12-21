@@ -1162,10 +1162,12 @@ def compute_l2_etf_flow(
     run_id = db.start_etl_run("calc_l2_etf_flow_daily", "raw_etf_shares_daily + ref_etf_pool")
     try:
         pool_rows = db.conn.execute(
-            "SELECT thscode, weight FROM ref_etf_pool WHERE is_active = TRUE ORDER BY thscode"
+            "SELECT thscode, weight, calibrated_version FROM ref_etf_pool WHERE is_active = TRUE ORDER BY thscode"
         ).fetchall()
         weights = {str(r[0]): float(r[1]) for r in pool_rows if float(r[1]) > 0}
         pool_size = len(weights)
+        pool_versions = sorted({str(r[2]) for r in pool_rows if r[2]})
+        cal_version = pool_versions[0] if pool_versions else "draft_v0"
 
         raw_rows = db.conn.execute(
             """
@@ -1251,28 +1253,30 @@ def compute_l2_etf_flow(
 
             rate_5d: float | None = None
             rate_20d: float | None = None
-            if len(valid_rate_history) >= 3 and w_rate is not None:
-                tail5 = valid_rate_history[-st.etf_smooth_short_window :]
+            short_win = max(1, int(st.etf_smooth_short_window))
+            long_win = max(1, int(st.etf_smooth_long_window))
+            if len(valid_rate_history) >= min(3, short_win) and w_rate is not None:
+                tail5 = valid_rate_history[-short_win:]
                 rate_5d = sum(tail5)
                 smooth_history_short.append(rate_5d)
-            if len(valid_rate_history) >= 10 and w_rate is not None:
-                tail20 = valid_rate_history[-st.etf_smooth_long_window :]
+            if len(valid_rate_history) >= min(10, long_win) and w_rate is not None:
+                tail20 = valid_rate_history[-long_win:]
                 rate_20d = sum(tail20)
                 smooth_history_long.append(rate_20d)
 
-            # 优先以 20D 速率构轨（需足够历史），初期样本在 20~59 日间回退 5D 速率并诚实标注
-            signal_label = "20D平滑速率"
+            # 按配置/标定主窗口构轨（calibrated_v1 默认 5D / ±2.0σ），历史不足时回退短窗并诚实标注
+            signal_label = f"{long_win}D平滑速率({cal_version})"
             signal_val: float | None = None
             band_series: list[float] = []
 
             if rate_20d is not None and len(smooth_history_long) >= st.etf_min_band_history_days:
                 signal_val = rate_20d
                 band_series = smooth_history_long[-250:]
-                signal_label = "20D平滑速率"
+                signal_label = f"{long_win}D平滑速率({cal_version})"
             elif rate_5d is not None and len(smooth_history_short) >= st.etf_min_band_history_days:
                 signal_val = rate_5d
                 band_series = smooth_history_short[-250:]
-                signal_label = "5D平滑速率(初版)"
+                signal_label = f"{short_win}D平滑速率(初版)"
 
             rate_mean: float | None = None
             rate_std: float | None = None

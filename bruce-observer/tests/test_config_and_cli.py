@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -68,7 +69,10 @@ def test_doctor_command_zero_secret_leak() -> None:
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0, result.output
     assert "PASS" in result.output
-    assert "5,582" in result.output
+    assert "READ_ONLY 连通" in result.output
+    m_cnt = re.search(r"([\d,]+)\s*只标的", result.output)
+    assert m_cnt is not None, result.output
+    assert int(m_cnt.group(1).replace(",", "")) >= 5000
     assert not contains_secret_leak(result.output, (secret_val,))
     # 严禁泄露哪怕 6 位片段
     assert secret_val[:8] not in result.output

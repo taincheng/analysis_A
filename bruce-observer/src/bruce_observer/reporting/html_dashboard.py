@@ -4,10 +4,11 @@
 1. 零外部网络依赖：严禁引入任何 http/https 外链 JS/CSS/字体/CDN；
 2. 凭据零泄露：写入前强制正则校验，禁止出现 `sk-fuyao-` 或运行态 Key 明文；
 3. 三层视觉隔离：
-   - 第一层（环境层）：Phase 1 清晰标灰 `N/A（Phase 2 待接入）`；
-   - 第二层（结构层）：严禁打分制，固定 4 列体检表 + 覆盖率 `X/6` + 截面跨度 + 四句话审计区块，Phase 1 点亮【验证一】IF 年化基差率；
+   - 第一层（环境层）：动态估值×利率状态标签 + DR007 政策锚走廊 + 汇率范式切换提醒；
+   - 第二层（结构层）：严禁打分制，固定 4 列体检表 + 覆盖率 `X/6` + 区分季报滞后与高频 5 项的横截面跨度 + 四句话审计区块；
    - 第三层（波动层）：显式将广度/额价差/TRIN 合并在单一独立维度卡片中；量比独立卡片含放量×广度四象限；300 vs 500 期权 PCR 与 Volume vs OI PCR 严格分图隔离并标注交割周阴影；
-   - 折叠研究面板：L89 十年分布直方图与极端切片。
+   - 折叠研究面板：L89 十年分布直方图与极端切片；
+   - 顶栏可观测性：内嵌 9 张核心派生表 SLA 新鲜度与截点滞后告警。
 """
 
 from __future__ import annotations
@@ -25,19 +26,92 @@ import jinja2
 import pandas as pd
 
 from bruce_observer import __version__
-from bruce_observer.config import AppConfig, contains_secret_leak, load_config
+from bruce_observer.config import AppConfig, contains_secret_leak, load_config, sanitize_text
 from bruce_observer.db import BruceDB
 from bruce_observer.engines.l1_environment import PolicyRateAnchor, load_policy_anchors_from_db, lookup_policy_anchor
 from bruce_observer.engines.l2_checkup import (
+    HIGH_FREQ_SPAN_CAUTION_DAYS,
     build_checkup_snapshot_from_db,
     format_four_sentences,
     list_audit_records,
+)
+from bruce_observer.ops.scheduler import collect_system_health
+from bruce_observer.reporting.cockpit_analytics import (
+    build_benchmark_strip,
+    build_cross_layer_insights,
+    build_l2_trigger_proximity,
+    compute_etf_family_flows,
+    compute_l1_deltas_and_streak,
+    load_research_baselines,
+)
+from bruce_observer.reporting.svg_charts import (
+    render_etf_family_bars_svg,
+    render_l1_fx_spread_svg,
+    render_l1_regime_ribbon_svg,
+    render_l2_erp_drivers_svg,
+    render_l2_etf_flow_svg,
+    render_l2_hk_trend_svgs,
+    render_l2_national_team_svg,
+    render_l2_valuation_dispersion_svg,
 )
 
 _EXTERNAL_RESOURCE_RE = re.compile(
     r"""(?:<script[^>]+src\s*=\s*['"]https?://|<link[^>]+href\s*=\s*['"]https?://|<img[^>]+src\s*=\s*['"]https?://|@import\s+url\(['"]?https?://|url\(['"]?https?://)""",
     re.IGNORECASE,
 )
+_INLINE_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _sanitize_offline_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
+    """脱敏凭据并剥离明文 URL，确保离线 HTML 绝对零外链与零密钥泄露。"""
+    cleaned = sanitize_text(text, extra_secrets)
+    return _INLINE_URL_RE.sub("[已省略外部链接]", cleaned)
+
+
+def _classify_l1_val_rate_badge(
+    pe_pct_5y: float | None,
+    pe_pct_10y: float | None,
+    cn_10y_trend_60d: str | None,
+) -> tuple[str, str]:
+    """按 L1 第一组（估值×利率）规则动态输出卡片状态标签与样式类，杜绝硬编码误导。"""
+    pe_ref = pe_pct_5y if pe_pct_5y is not None else pe_pct_10y
+    trend = str(cn_10y_trend_60d or "na")
+    if trend == "na" or pe_ref is None:
+        return "数据不足", "badge-na"
+    pe_low = pe_ref <= 0.35
+    pe_high = pe_ref >= 0.70
+    if trend == "down":
+        if pe_high:
+            return "估值高位 · 注意钝化", "badge-neutral"
+        return "分母友好 · 左侧背景", "badge-ok"
+    if trend == "up":
+        if pe_high or pe_ref >= 0.50:
+            return "估值×利率双紧", "badge-high"
+        return "利率抬升 · 估值缓冲", "badge-neutral"
+    # flat
+    if pe_low:
+        return "低估企稳 · 左侧背景", "badge-ok"
+    if pe_high:
+        return "估值高位 · 利率走平", "badge-neutral"
+    return "估值×利率中性", "badge-neutral"
+
+
+def _compute_lag_meta(
+    as_of: date | None,
+    ref_date: date,
+    *,
+    warn_days: int = 1,
+    danger_days: int = 3,
+) -> dict[str, Any]:
+    """计算截点日期相对报告截点的滞后天数与告警级别。"""
+    if as_of is None:
+        return {"lag_days": None, "level": "missing", "label": "缺失"}
+    lag = max(0, (ref_date - as_of).days)
+    if lag >= danger_days:
+        return {"lag_days": lag, "level": "danger", "label": f"滞后 {lag}d"}
+    if lag >= warn_days:
+        return {"lag_days": lag, "level": "warn", "label": f"滞后 {lag}d"}
+    return {"lag_days": 0, "level": "ok", "label": "同步"}
 
 
 @dataclass(frozen=True)
@@ -52,6 +126,7 @@ class DashboardBuildResult:
     l2_valid_count: int = 0
     l2_consensus: str = "仅观察(覆盖不足)"
     l2_span_days: int | None = None
+    l2_high_freq_span_days: int | None = None
 
 
 # ----------------------------------------------------------------------
@@ -73,17 +148,17 @@ def _fmt_date_short(d: Any) -> str:
     return s[5:10] if len(s) >= 10 else s
 
 
-def render_l3_breadth_spread_svg(df: pd.DataFrame, *, width: int = 760, height: int = 320) -> str:
+def render_l3_breadth_spread_svg(df: pd.DataFrame, *, width: int = 760, height: int = 346) -> str:
     """绘制近 N 日双联图：上方广度（含 80%/20% 线），下方额价差柱状图（红正蓝负）。"""
     if df.empty:
         return _empty_svg(width, height, "暂无 L3 微观结构数据，请先运行 bruce calc --layer l3")
 
     sub = df.tail(90).reset_index(drop=True)
     n = len(sub)
-    ml, mr, mt, mb = 48, 18, 22, 28
-    gap = 28
+    ml, mr, mt, mb = 48, 18, 26, 28
+    gap = 36
     plot_w = width - ml - mr
-    top_h = 122
+    top_h = 126
     bot_y0 = mt + top_h + gap
     bot_h = height - bot_y0 - mb
 
@@ -130,13 +205,14 @@ def render_l3_breadth_spread_svg(df: pd.DataFrame, *, width: int = 760, height: 
             f'fill="{color}" opacity="0.86"><title>{dt_lbl} | 广度 {br_lbl} | 额价差 {sp*100:+.2f}pp</title></rect>'
         )
 
-    # X 轴抽样刻度（最多 6 个日期）
+    # X 轴抽样刻度（最多 6 个日期，首末对齐绘图区边界防裁切）
     tick_indices = sorted({0, n // 4, n // 2, (3 * n) // 4, n - 1}) if n > 1 else [0]
     ticks_svg = []
     for idx in tick_indices:
         dt_txt = _fmt_date_short(pd.to_datetime(sub.loc[idx, "trade_date"]).date())
+        anchor = "start" if idx == 0 else ("end" if idx == n - 1 else "middle")
         ticks_svg.append(
-            f'<text x="{x_at(idx):.1f}" y="{height - 8}" text-anchor="middle" fill="#6b7280" font-size="10">{dt_txt}</text>'
+            f'<text x="{x_at(idx):.1f}" y="{height - 8}" text-anchor="{anchor}" fill="#6b7280" font-size="10">{dt_txt}</text>'
         )
 
     last_row = sub.iloc[-1]
@@ -144,26 +220,26 @@ def render_l3_breadth_spread_svg(df: pd.DataFrame, *, width: int = 760, height: 
     last_by = y_breadth(last_row["breadth"]) if pd.notna(last_row["breadth"]) else mt + top_h / 2
 
     return f"""<svg viewBox="0 0 {width} {height}" class="chart-svg" role="img" aria-label="广度与额价差近90日趋势">
+  <text x="{ml}" y="{mt - 8}" fill="#374151" font-size="11" font-weight="600">全市场广度 Breadth（近 {n} 交易日 · 红&gt;80%普涨高热 · 蓝&lt;20%普跌冰点）</text>
   <rect x="{ml}" y="{mt}" width="{plot_w}" height="{top_h}" fill="#fbfaf7" stroke="#eceae3"/>
-  <rect x="{ml}" y="{mt}" width="{plot_w}" height="{top_h * 0.20:.1f}" fill="#1c7c54" opacity="0.06"/>
-  <rect x="{ml}" y="{mt + top_h * 0.80:.1f}" width="{plot_w}" height="{top_h * 0.20:.1f}" fill="#c23b2b" opacity="0.06"/>
-  <line x1="{ml}" y1="{y_breadth(0.8):.1f}" x2="{ml + plot_w}" y2="{y_breadth(0.8):.1f}" stroke="#1c7c54" stroke-dasharray="4 3" stroke-width="1" opacity="0.7"/>
+  <rect x="{ml}" y="{mt}" width="{plot_w}" height="{top_h * 0.20:.1f}" fill="#c23b2b" opacity="0.06"/>
+  <rect x="{ml}" y="{mt + top_h * 0.80:.1f}" width="{plot_w}" height="{top_h * 0.20:.1f}" fill="#1f5ea8" opacity="0.06"/>
+  <line x1="{ml}" y1="{y_breadth(0.8):.1f}" x2="{ml + plot_w}" y2="{y_breadth(0.8):.1f}" stroke="#c23b2b" stroke-dasharray="4 3" stroke-width="1" opacity="0.72"/>
   <line x1="{ml}" y1="{y_breadth(0.5):.1f}" x2="{ml + plot_w}" y2="{y_breadth(0.5):.1f}" stroke="#d1cfc7" stroke-dasharray="2 3" stroke-width="1"/>
-  <line x1="{ml}" y1="{y_breadth(0.2):.1f}" x2="{ml + plot_w}" y2="{y_breadth(0.2):.1f}" stroke="#c23b2b" stroke-dasharray="4 3" stroke-width="1" opacity="0.7"/>
-  <text x="{ml - 6}" y="{y_breadth(0.8) + 3:.1f}" text-anchor="end" fill="#1c7c54" font-size="10">80%</text>
+  <line x1="{ml}" y1="{y_breadth(0.2):.1f}" x2="{ml + plot_w}" y2="{y_breadth(0.2):.1f}" stroke="#1f5ea8" stroke-dasharray="4 3" stroke-width="1" opacity="0.72"/>
+  <text x="{ml - 6}" y="{y_breadth(0.8) + 3:.1f}" text-anchor="end" fill="#c23b2b" font-size="10">80%</text>
   <text x="{ml - 6}" y="{y_breadth(0.5) + 3:.1f}" text-anchor="end" fill="#6b7280" font-size="10">50%</text>
-  <text x="{ml - 6}" y="{y_breadth(0.2) + 3:.1f}" text-anchor="end" fill="#c23b2b" font-size="10">20%</text>
-  <text x="{ml + 6}" y="{mt + 13}" fill="#374151" font-size="11" font-weight="600">全市场广度 Breadth（近 {n} 交易日）</text>
+  <text x="{ml - 6}" y="{y_breadth(0.2) + 3:.1f}" text-anchor="end" fill="#1f5ea8" font-size="10">20%</text>
   <polygon points="{b_area}" fill="#1f5ea8" opacity="0.10"/>
   <polyline points="{b_poly}" fill="none" stroke="#1f5ea8" stroke-width="1.8" stroke-linejoin="round"/>
   <circle cx="{last_x:.1f}" cy="{last_by:.1f}" r="3.5" fill="#1f5ea8" stroke="#ffffff" stroke-width="1.5"/>
 
+  <text x="{ml}" y="{bot_y0 - 8}" fill="#374151" font-size="11" font-weight="600">额价差 Spread（红=正值/大票吸金假红 · 蓝=负值/中小票占优大票失血）</text>
   <rect x="{ml}" y="{bot_y0}" width="{plot_w}" height="{bot_h}" fill="#fbfaf7" stroke="#eceae3"/>
   <line x1="{ml}" y1="{zero_y:.1f}" x2="{ml + plot_w}" y2="{zero_y:.1f}" stroke="#9ca3af" stroke-width="1"/>
   <text x="{ml - 6}" y="{bot_y0 + 10}" text-anchor="end" fill="#c23b2b" font-size="10">+{max_abs*100:.0f}pp</text>
   <text x="{ml - 6}" y="{zero_y + 3:.1f}" text-anchor="end" fill="#6b7280" font-size="10">0</text>
   <text x="{ml - 6}" y="{bot_y0 + bot_h - 2}" text-anchor="end" fill="#1f5ea8" font-size="10">-{max_abs*100:.0f}pp</text>
-  <text x="{ml + 6}" y="{bot_y0 + 13}" fill="#374151" font-size="11" font-weight="600">额价差 Spread（红=大票吸金/假红 · 蓝=中小票占优/大票失血）</text>
   {"".join(bars_svg)}
   {"".join(ticks_svg)}
 </svg>"""
@@ -261,13 +337,14 @@ def render_volume_breadth_quadrant_svg(df: pd.DataFrame, *, width: int = 330, he
   <rect x="{ml}" y="{mt}" width="{plot_w}" height="{plot_h}" fill="#fbfaf7" stroke="#eceae3"/>
   <rect x="{x_mid:.1f}" y="{mt}" width="{ml + plot_w - x_mid:.1f}" height="{y_mid - mt:.1f}" fill="#1c7c54" opacity="0.06"/>
   <rect x="{x_mid:.1f}" y="{y_mid:.1f}" width="{ml + plot_w - x_mid:.1f}" height="{mt + plot_h - y_mid:.1f}" fill="#c23b2b" opacity="0.06"/>
+  <rect x="{ml}" y="{y_mid:.1f}" width="{x_mid - ml:.1f}" height="{mt + plot_h - y_mid:.1f}" fill="#1f5ea8" opacity="0.05"/>
   <line x1="{x_mid:.1f}" y1="{mt}" x2="{x_mid:.1f}" y2="{mt + plot_h}" stroke="#b7791f" stroke-dasharray="3 3"/>
   <line x1="{ml}" y1="{y_mid:.1f}" x2="{ml + plot_w}" y2="{y_mid:.1f}" stroke="#9ca3af" stroke-dasharray="3 3"/>
   <text x="{ml + 4}" y="{mt - 7}" fill="#374151" font-size="11" font-weight="600">放量 × 广度四象限（近 {n} 日 · 红点为最新）</text>
-  <text x="{ml + plot_w - 4}" y="{mt + 13}" text-anchor="end" fill="#1c7c54" font-size="9.5" font-weight="600">放量+高广度：真参与</text>
-  <text x="{ml + plot_w - 4}" y="{mt + plot_h - 6}" text-anchor="end" fill="#c23b2b" font-size="9.5" font-weight="600">放量+窄广度：权重局部换手</text>
-  <text x="{ml + 4}" y="{mt + 13}" fill="#4b5563" font-size="9.5">缩量+高广度</text>
-  <text x="{ml + 4}" y="{mt + plot_h - 6}" fill="#4b5563" font-size="9.5">缩量+窄广度</text>
+  <text x="{ml + plot_w - 4}" y="{mt + 13}" text-anchor="end" fill="#1c7c54" font-size="9.5" font-weight="600">放量+宽广度：健康真参与</text>
+  <text x="{ml + plot_w - 4}" y="{mt + plot_h - 6}" text-anchor="end" fill="#c23b2b" font-size="9.5" font-weight="600">放量+窄广度：权重局部换手警示</text>
+  <text x="{ml + 4}" y="{mt + 13}" fill="#4b5563" font-size="9.5">缩量+宽广度：温和普涨</text>
+  <text x="{ml + 4}" y="{mt + plot_h - 6}" fill="#1f5ea8" font-size="9.5">缩量+窄广度：交投冷清偏弱</text>
   <text x="{ml - 5}" y="{mt + 8}" text-anchor="end" fill="#6b7280" font-size="9.5">100%</text>
   <text x="{ml - 5}" y="{y_mid + 3:.1f}" text-anchor="end" fill="#6b7280" font-size="9.5">50%</text>
   <text x="{ml - 5}" y="{mt + plot_h}" text-anchor="end" fill="#6b7280" font-size="9.5">0%</text>
@@ -276,7 +353,7 @@ def render_volume_breadth_quadrant_svg(df: pd.DataFrame, *, width: int = 330, he
 </svg>"""
 
 
-def render_if_basis_svg(df_if: pd.DataFrame, *, width: int = 760, height: int = 220) -> str:
+def render_if_basis_svg(df_if: pd.DataFrame, *, width: int = 760, height: int = 240) -> str:
     """绘制 IF 次月/当季/隔季合约年化基差率走势（贴水为正），标注 5–8 月分红季阴影。"""
     if df_if.empty:
         return _empty_svg(width, height, "暂无 IF 年化基差率数据，请先运行 bruce sync --scope futures && bruce calc --layer l2")
@@ -302,6 +379,10 @@ def render_if_basis_svg(df_if: pd.DataFrame, *, width: int = 760, height: int = 
 
     y_min = min(-0.02, float(sub["annualized_discount_rate"].min()) - 0.015)
     y_max = max(0.06, float(sub["annualized_discount_rate"].max()) + 0.015)
+    # 防止 0.0% 与底部 y_min 刻度过密（确保 0% 以下至少占 14% 垂直高度）
+    y_span = max(y_max - y_min, 0.08)
+    if -y_min < 0.14 * y_span:
+        y_min = -0.14 * y_span
 
     def x_at(i: int) -> float:
         return ml + (i / max(n - 1, 1)) * plot_w
@@ -350,7 +431,7 @@ def render_if_basis_svg(df_if: pd.DataFrame, *, width: int = 760, height: int = 
     zero_y = y_at(0.0)
     ticks = sorted({0, n // 3, (2 * n) // 3, n - 1}) if n > 1 else [0]
     ticks_svg = "".join(
-        f'<text x="{x_at(i):.1f}" y="{height - 8}" text-anchor="middle" fill="#6b7280" font-size="10">'
+        f'<text x="{x_at(i):.1f}" y="{height - 8}" text-anchor="{"start" if i == 0 else "end" if i == n - 1 else "middle"}" fill="#6b7280" font-size="10">'
         f'{_fmt_date_short(pd.to_datetime(dates[i]).date())}</text>'
         for i in ticks
     )
@@ -505,8 +586,8 @@ def render_l1_corridor_svg(
     df_l1: pd.DataFrame,
     anchors: list[PolicyRateAnchor],
     *,
-    width: int = 760,
-    height: int = 230,
+    width: int = 560,
+    height: int = 240,
 ) -> str:
     """绘制近 1 年 DR007 相对动态政策利率锚及临时正/逆回购走廊（-20bp/+50bp）内联 SVG。"""
     if df_l1.empty:
@@ -516,7 +597,7 @@ def render_l1_corridor_svg(
         return _empty_svg(width, height, "DR007 样本不足 2 日，暂无法绘制利率走廊图")
 
     n = len(sub)
-    ml, mr, mt, mb = 48, 18, 26, 28
+    ml, mr, mt, mb = 44, 14, 38, 26
     plot_w = width - ml - mr
     plot_h = height - mt - mb
 
@@ -587,7 +668,8 @@ def render_l1_corridor_svg(
     y_mid = (y_min + y_max) / 2.0
     ticks = ""
     for pos in sorted({0, n // 3, (2 * n) // 3, n - 1}):
-        ticks += f'<text x="{x_at(pos):.1f}" y="{height - 8}" text-anchor="middle" fill="#6b7280" font-size="10">{str(dates_list[pos])[2:]}</text>'
+        anchor = "start" if pos == 0 else ("end" if pos == n - 1 else "middle")
+        ticks += f'<text x="{x_at(pos):.1f}" y="{height - 8}" text-anchor="{anchor}" fill="#6b7280" font-size="9.5">{str(dates_list[pos])[2:]}</text>'
 
     return f"""<svg viewBox="0 0 {width} {height}" class="chart-svg" role="img" aria-label="DR007与政策利率走廊">
   <rect x="{ml}" y="{mt}" width="{plot_w}" height="{plot_h}" fill="#fbfaf7" stroke="#eceae3"/>
@@ -595,17 +677,17 @@ def render_l1_corridor_svg(
   <polyline points="{" ".join(anc_pts)}" fill="none" stroke="#181a1f" stroke-width="1.6" stroke-linejoin="miter"/>
   <polyline points="{" ".join(dr_pts)}" fill="none" stroke="#1f5ea8" stroke-width="1.9" stroke-linejoin="round"/>
   {"".join(touch_dots)}
-  <text x="{ml - 6}" y="{mt + 8}" text-anchor="end" fill="#6b7280" font-size="10">{y_max:.2f}%</text>
-  <text x="{ml - 6}" y="{y_at(y_mid) + 3:.1f}" text-anchor="end" fill="#6b7280" font-size="10">{y_mid:.2f}%</text>
-  <text x="{ml - 6}" y="{mt + plot_h}" text-anchor="end" fill="#6b7280" font-size="10">{y_min:.2f}%</text>
-  <line x1="{ml + 4}" y1="{mt - 12}" x2="{ml + 18}" y2="{mt - 12}" stroke="#1f5ea8" stroke-width="2"/>
-  <text x="{ml + 22}" y="{mt - 8}" fill="#374151" font-size="10.5">DR007</text>
-  <line x1="{ml + 70}" y1="{mt - 12}" x2="{ml + 84}" y2="{mt - 12}" stroke="#181a1f" stroke-width="1.8"/>
-  <text x="{ml + 88}" y="{mt - 8}" fill="#374151" font-size="10.5">政策利率锚（含2026-11-02切换隔夜1.25%）</text>
-  <line x1="{ml + 325}" y1="{mt - 12}" x2="{ml + 339}" y2="{mt - 12}" stroke="#c23b2b" stroke-width="1.3" stroke-dasharray="4 3"/>
-  <text x="{ml + 343}" y="{mt - 8}" fill="#c23b2b" font-size="10">临时逆回购上限(+50bp)</text>
-  <line x1="{ml + 478}" y1="{mt - 12}" x2="{ml + 492}" y2="{mt - 12}" stroke="#1c7c54" stroke-width="1.3" stroke-dasharray="4 3"/>
-  <text x="{ml + 496}" y="{mt - 8}" fill="#1c7c54" font-size="10">临时正回购下限(-20bp)</text>
+  <text x="{ml - 5}" y="{mt + 8}" text-anchor="end" fill="#6b7280" font-size="9.5">{y_max:.2f}%</text>
+  <text x="{ml - 5}" y="{y_at(y_mid) + 3:.1f}" text-anchor="end" fill="#6b7280" font-size="9.5">{y_mid:.2f}%</text>
+  <text x="{ml - 5}" y="{mt + plot_h}" text-anchor="end" fill="#6b7280" font-size="9.5">{y_min:.2f}%</text>
+  <line x1="{ml + 2}" y1="11" x2="{ml + 16}" y2="11" stroke="#1f5ea8" stroke-width="2"/>
+  <text x="{ml + 20}" y="14" fill="#374151" font-size="10">DR007</text>
+  <line x1="{ml + 68}" y1="11" x2="{ml + 82}" y2="11" stroke="#181a1f" stroke-width="1.8"/>
+  <text x="{ml + 86}" y="14" fill="#374151" font-size="10">政策利率锚(含2026-11-02切换隔夜1.25%)</text>
+  <line x1="{ml + 2}" y1="26" x2="{ml + 16}" y2="26" stroke="#c23b2b" stroke-width="1.3" stroke-dasharray="4 3"/>
+  <text x="{ml + 20}" y="29" fill="#c23b2b" font-size="9.5">临时逆回购上限(+50bp)</text>
+  <line x1="{ml + 158}" y1="26" x2="{ml + 172}" y2="26" stroke="#1c7c54" stroke-width="1.3" stroke-dasharray="4 3"/>
+  <text x="{ml + 176}" y="29" fill="#1c7c54" font-size="9.5">临时正回购下限(-20bp)</text>
   {ticks}
 </svg>"""
 
@@ -667,7 +749,8 @@ def render_l2_erp_svg(df_erp: pd.DataFrame, *, width: int = 760, height: int = 2
     y_mid = (y_min + y_max) / 2.0
     ticks = ""
     for pos in sorted({0, n // 3, (2 * n) // 3, n - 1}):
-        ticks += f'<text x="{x_at(pos):.1f}" y="{height - 8}" text-anchor="middle" fill="#6b7280" font-size="10">{str(dates_list[pos])[:7]}</text>'
+        anchor = "start" if pos == 0 else ("end" if pos == n - 1 else "middle")
+        ticks += f'<text x="{x_at(pos):.1f}" y="{height - 8}" text-anchor="{anchor}" fill="#6b7280" font-size="10">{str(dates_list[pos])[:7]}</text>'
 
     return f"""<svg viewBox="0 0 {width} {height}" class="chart-svg" role="img" aria-label="股债利差ERP与均值正负2倍标准差轨道">
   <rect x="{ml}" y="{mt}" width="{plot_w}" height="{plot_h}" fill="#fbfaf7" stroke="#eceae3"/>
@@ -791,6 +874,8 @@ def build_offline_dashboard(
     l3_panels: dict[str, dict[str, Any]] = {}
     l3_as_of: date | None = None
     l89_spread_series = pd.Series(dtype=float)
+    df_l3_sh = pd.DataFrame()
+    l3_sh_raw: dict[str, Any] | None = None
 
     for univ in ("sh_sz", "all_a"):
         sql_l3 = "SELECT * FROM calc_l3_market_daily WHERE universe = ?"
@@ -802,29 +887,63 @@ def build_offline_dashboard(
         df_u = db.conn.execute(sql_l3, params_l3).df()
         if univ == "sh_sz" and not df_u.empty:
             l89_spread_series = df_u["amount_price_spread"]
+            df_l3_sh = df_u
 
         latest_rec: dict[str, Any] | None = None
         if not df_u.empty:
             last = df_u.iloc[-1]
+            prev = df_u.iloc[-2] if len(df_u) >= 2 else None
             dt_val = pd.to_datetime(last["trade_date"]).date()
             if l3_as_of is None or dt_val > l3_as_of:
                 l3_as_of = dt_val
             vr20 = None if pd.isna(last["vol_ratio_20d"]) else float(last["vol_ratio_20d"])
             br = None if pd.isna(last["breadth"]) else float(last["breadth"])
+            sp_val = None if pd.isna(last["amount_price_spread"]) else float(last["amount_price_spread"])
+            amt_yi = float(last["total_amount"]) / 1e8
+
+            br_d1 = (
+                f"{(br - float(prev['breadth'])) * 100:+.1f}pp"
+                if (prev is not None and br is not None and pd.notna(prev["breadth"]))
+                else "—"
+            )
+            sp_d1 = (
+                f"{(sp_val - float(prev['amount_price_spread'])) * 100:+.2f}pp"
+                if (prev is not None and sp_val is not None and pd.notna(prev["amount_price_spread"]))
+                else "—"
+            )
+            amt_d1 = (
+                f"{(amt_yi / (float(prev['total_amount']) / 1e8) - 1.0) * 100:+.1f}%"
+                if (prev is not None and pd.notna(prev["total_amount"]) and float(prev["total_amount"]) > 0)
+                else "—"
+            )
+            if univ == "sh_sz":
+                l3_sh_raw = {
+                    "trade_date": dt_val,
+                    "breadth": br,
+                    "amount_price_spread": sp_val,
+                    "vol_ratio_20d": vr20,
+                    "total_amount_yi": amt_yi,
+                    "regime": str(last["breadth_spread_trin_regime"]),
+                    "quadrant": _describe_vol_breadth_quadrant(vr20, br),
+                }
+
             latest_rec = {
                 "trade_date": dt_val,
                 "n_total": int(last["n_total"]),
                 "n_up": int(last["n_up"]),
                 "n_down": int(last["n_down"]),
                 "n_flat": int(last["n_flat"]),
-                "total_amount_yi": float(last["total_amount"]) / 1e8,
+                "total_amount_yi": amt_yi,
+                "amount_d1_pct": amt_d1,
                 "breadth_pct": f"{br * 100:.1f}%" if br is not None else "N/A",
+                "breadth_d1_pp": br_d1,
                 "spread_pp": (
-                    f"{float(last['amount_price_spread']) * 100:+.2f} pp"
-                    if pd.notna(last["amount_price_spread"])
+                    f"{sp_val * 100:+.2f} pp"
+                    if sp_val is not None
                     else "N/A"
                 ),
-                "spread_positive": bool(pd.notna(last["amount_price_spread"]) and float(last["amount_price_spread"]) >= 0),
+                "spread_d1_pp": sp_d1,
+                "spread_positive": bool(sp_val is not None and sp_val >= 0),
                 "trin": f"{float(last['trin']):.3f}" if pd.notna(last["trin"]) else "N/A",
                 "trin_status": str(last["trin_status"]),
                 "vol_ratio_5d": f"{float(last['vol_ratio_5d']):.2f}x" if pd.notna(last["vol_ratio_5d"]) else "N/A",
@@ -847,7 +966,11 @@ def build_offline_dashboard(
     # 1.5 加载 L1 环境层（若尚未计算则优雅降级为 N/A）
     l1_as_of: date | None = None
     l1_data: dict[str, Any] | None = None
+    l1_raw_latest: dict[str, Any] | None = None
+    df_l1 = pd.DataFrame()
     l1_corridor_svg = _empty_svg(760, 230, "暂无 L1 环境层数据，请运行 bruce sync --scope l1 && bruce calc --layer l1")
+    l1_ribbon_svg = _empty_svg(760, 64, "暂无 L1 环境水位历史序列")
+    l1_fx_svg = _empty_svg(760, 225, "暂无中美利差与离岸汇率历史序列")
 
     has_l1_table = (
         db.conn.execute(
@@ -881,14 +1004,39 @@ def build_offline_dashboard(
             ).fetchone()
             omo_5d = float(omo_5d_row[0]) if omo_5d_row and omo_5d_row[0] is not None else None
             trend_cn = {"down": "下行 (down)", "flat": "走平 (flat)", "up": "上行 (up)", "na": "N/A"}
+            pe_5y_raw = float(last_l1["hs300_pe_pct_5y"]) if pd.notna(last_l1["hs300_pe_pct_5y"]) else None
+            pe_10y_raw = float(last_l1["hs300_pe_pct_10y"]) if pd.notna(last_l1["hs300_pe_pct_10y"]) else None
+            trend_raw = str(last_l1["cn_10y_trend_60d"] or "na")
+            val_rate_label, val_rate_badge_cls = _classify_l1_val_rate_badge(pe_5y_raw, pe_10y_raw, trend_raw)
+            rationale_raw = str(last_l1["rationale"])
+            rationale_items = [seg.strip() for seg in rationale_raw.split(" | ") if seg.strip()]
+            l1_deltas = compute_l1_deltas_and_streak(df_l1)
+            l1_raw_latest = {
+                "overall_regime": str(last_l1["overall_regime"]),
+                "hs300_pe": float(last_l1["hs300_pe"]) if pd.notna(last_l1["hs300_pe"]) else None,
+                "hs300_pe_pct_5y": pe_5y_raw,
+                "hs300_pe_pct_10y": pe_10y_raw,
+                "cn_10y_cgb": float(last_l1["cn_10y_cgb"]) if pd.notna(last_l1["cn_10y_cgb"]) else None,
+                "dr007_spread_bp": float(last_l1["dr007_spread_bp"]) if pd.notna(last_l1["dr007_spread_bp"]) else None,
+                "cn_us_10y_spread_bp": float(last_l1["cn_us_10y_spread_bp"]) if pd.notna(last_l1["cn_us_10y_spread_bp"]) else None,
+                "usdcnh": float(last_l1["usdcnh"]) if pd.notna(last_l1["usdcnh"]) else None,
+                "regime_streak_days": l1_deltas["regime_streak_days"],
+            }
             l1_data = {
                 "as_of_date": str(l1_as_of),
                 "overall_regime": str(last_l1["overall_regime"]),
+                "regime_streak_days": l1_deltas["regime_streak_days"],
+                "dr007_spread_d5": l1_deltas["dr007_spread_d5_txt"],
+                "cn10y_d20": l1_deltas["cn10y_d20_txt"],
+                "cn_us_d20": l1_deltas["cn_us_d20_txt"],
+                "usdcnh_d60": l1_deltas["usdcnh_d60_txt"],
+                "val_rate_badge_label": val_rate_label,
+                "val_rate_badge_class": val_rate_badge_cls,
                 "hs300_pe": f"{float(last_l1['hs300_pe']):.2f}" if pd.notna(last_l1["hs300_pe"]) else "N/A",
-                "hs300_pe_pct_5y": f"{float(last_l1['hs300_pe_pct_5y']) * 100:.1f}%" if pd.notna(last_l1["hs300_pe_pct_5y"]) else "N/A",
-                "hs300_pe_pct_10y": f"{float(last_l1['hs300_pe_pct_10y']) * 100:.1f}%" if pd.notna(last_l1["hs300_pe_pct_10y"]) else "N/A",
+                "hs300_pe_pct_5y": f"{pe_5y_raw * 100:.1f}%" if pe_5y_raw is not None else "N/A",
+                "hs300_pe_pct_10y": f"{pe_10y_raw * 100:.1f}%" if pe_10y_raw is not None else "N/A",
                 "cn_10y_cgb": f"{float(last_l1['cn_10y_cgb']):.2f}%" if pd.notna(last_l1["cn_10y_cgb"]) else "N/A",
-                "cn_10y_trend_60d": trend_cn.get(str(last_l1["cn_10y_trend_60d"] or "na"), "N/A"),
+                "cn_10y_trend_60d": trend_cn.get(trend_raw, "N/A"),
                 "dr007": f"{float(last_l1['dr007']):.2f}%" if pd.notna(last_l1["dr007"]) else "N/A",
                 "dr007_20d_avg": f"{float(last_l1['dr007_20d_avg']):.2f}%" if pd.notna(last_l1["dr007_20d_avg"]) else "N/A",
                 "omo_anchor": f"{float(last_l1['omo_7d_anchor']):.2f}%" if pd.notna(last_l1["omo_7d_anchor"]) else "N/A",
@@ -908,9 +1056,12 @@ def build_offline_dashboard(
                 "usdcnh": f"{float(last_l1['usdcnh']):.4f}" if pd.notna(last_l1["usdcnh"]) else "N/A",
                 "cnh_hibor_1w": f"{float(last_l1['cnh_hibor_1w']):.2f}%" if pd.notna(last_l1["cnh_hibor_1w"]) else "N/A",
                 "fx_regime_shift": bool(last_l1["fx_regime_shift_flag"]) if pd.notna(last_l1["fx_regime_shift_flag"]) else False,
-                "rationale": str(last_l1["rationale"]),
+                "rationale": rationale_raw,
+                "rationale_items": rationale_items,
             }
             l1_corridor_svg = render_l1_corridor_svg(df_l1, anchors)
+            l1_ribbon_svg = render_l1_regime_ribbon_svg(df_l1)
+            l1_fx_svg = render_l1_fx_spread_svg(df_l1)
 
     # 2. 加载 L2 验证一：IF 年化基差率 + 全 6 项禁打分体检表 + ERP 双因子图 + 四句话审计台账
     sql_if = "SELECT * FROM calc_l2_if_basis_daily"
@@ -947,16 +1098,18 @@ def build_offline_dashboard(
             )
     if_basis_svg = render_if_basis_svg(df_if)
 
-    # 全 6 项禁打分体检表（严格复用 l2_checkup.py 唯一口径）
-    has_l2_derived = (
-        db.conn.execute(
-            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='main' AND table_name='calc_l2_erp_daily'"
-        ).fetchone()[0]
-        > 0
-    )
+    # 全 6 项禁打分体检表与全部 6 项存量可视化装配（严格复用 l2_checkup.py 唯一口径）
+    existing_l2_tables = {
+        str(r[0])
+        for r in db.conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema='main' AND table_name LIKE 'calc_l2_%'"
+        ).fetchall()
+    }
     erp_svg = _empty_svg(760, 235, "暂无股债利差 ERP 数据，请运行 bruce calc --layer l2")
+    erp_drivers_svg = _empty_svg(760, 165, "暂无 ERP 双因子拆解历史")
     erp_latest: dict[str, Any] | None = None
-    if has_l2_derived:
+    erp_raw_latest: dict[str, Any] | None = None
+    if "calc_l2_erp_daily" in existing_l2_tables:
         sql_erp = "SELECT * FROM calc_l2_erp_daily"
         params_erp: list[Any] = []
         if report_date is not None:
@@ -966,7 +1119,15 @@ def build_offline_dashboard(
         df_erp = db.conn.execute(sql_erp, params_erp).df()
         if not df_erp.empty:
             erp_svg = render_l2_erp_svg(df_erp)
+            erp_drivers_svg = render_l2_erp_drivers_svg(df_erp)
             last_e = df_erp.iloc[-1]
+            erp_raw_latest = {
+                "erp_pct": float(last_e["erp_pct"]) if pd.notna(last_e["erp_pct"]) else None,
+                "erp_zscore": float(last_e["erp_zscore"]) if pd.notna(last_e["erp_zscore"]) else None,
+                "ey_contribution_pp": float(last_e["ey_contribution_pp"]) if pd.notna(last_e["ey_contribution_pp"]) else None,
+                "bond_contribution_pp": float(last_e["bond_contribution_pp"]) if pd.notna(last_e["bond_contribution_pp"]) else None,
+                "dominant_driver": str(last_e["dominant_driver"]),
+            }
             erp_latest = {
                 "as_of_date": str(pd.to_datetime(last_e["as_of_date"]).date()),
                 "erp_pct": f"{float(last_e['erp_pct']):.2f}%",
@@ -977,6 +1138,162 @@ def build_offline_dashboard(
                 "bond_contrib": f"{float(last_e['bond_contribution_pp']):+.2f}pp" if pd.notna(last_e["bond_contribution_pp"]) else "N/A",
                 "dominant_driver": str(last_e["dominant_driver"]),
                 "rating": str(last_e["rating"]),
+            }
+
+    # 锚一：估值劈叉对比标尺
+    val_raw_latest: dict[str, Any] | None = None
+    val_dispersion_items: list[dict[str, Any]] = []
+    if l1_raw_latest and l1_raw_latest.get("hs300_pe") is not None:
+        val_dispersion_items.append(
+            {
+                "label": "沪深300 PE (L1大盘)",
+                "value_text": f"{l1_raw_latest['hs300_pe']:.2f}x",
+                "pct_10y": l1_raw_latest.get("hs300_pe_pct_10y"),
+                "pct_5y": l1_raw_latest.get("hs300_pe_pct_5y"),
+            }
+        )
+    if "calc_l2_valuation_position" in existing_l2_tables:
+        sql_v = "SELECT * FROM calc_l2_valuation_position"
+        params_v: list[Any] = []
+        if report_date is not None:
+            sql_v += " WHERE as_of_date <= ?"
+            params_v.append(report_date)
+        sql_v += " ORDER BY as_of_date DESC LIMIT 1"
+        df_v = db.conn.execute(sql_v, params_v).df()
+        if not df_v.empty:
+            lv = df_v.iloc[0]
+            val_raw_latest = {
+                "as_of_date": str(pd.to_datetime(lv["as_of_date"]).date()),
+                "mktcap_to_gdp": float(lv["mktcap_to_gdp"]) if pd.notna(lv["mktcap_to_gdp"]) else None,
+                "mktcap_to_gdp_pct_5y": float(lv["mktcap_to_gdp_pct_5y"]) if pd.notna(lv["mktcap_to_gdp_pct_5y"]) else None,
+                "mktcap_to_gdp_pct_10y": float(lv["mktcap_to_gdp_pct_10y"]) if pd.notna(lv["mktcap_to_gdp_pct_10y"]) else None,
+                "full_a_pe_equal": float(lv["full_a_pe_equal"]) if pd.notna(lv["full_a_pe_equal"]) else None,
+                "full_a_pe_equal_pct_5y": float(lv["full_a_pe_equal_pct_5y"]) if pd.notna(lv["full_a_pe_equal_pct_5y"]) else None,
+                "full_a_pe_equal_pct_10y": float(lv["full_a_pe_equal_pct_10y"]) if pd.notna(lv["full_a_pe_equal_pct_10y"]) else None,
+                "full_a_pe_median": float(lv["full_a_pe_median"]) if pd.notna(lv["full_a_pe_median"]) else None,
+                "full_a_pe_median_pct_5y": float(lv["full_a_pe_median_pct_5y"]) if pd.notna(lv["full_a_pe_median_pct_5y"]) else None,
+                "full_a_pe_median_pct_10y": float(lv["full_a_pe_median_pct_10y"]) if pd.notna(lv["full_a_pe_median_pct_10y"]) else None,
+            }
+            if val_raw_latest["full_a_pe_equal"] is not None:
+                val_dispersion_items.append(
+                    {
+                        "label": "全A等权 PE (锚一)",
+                        "value_text": f"{val_raw_latest['full_a_pe_equal']:.2f}x",
+                        "pct_10y": val_raw_latest["full_a_pe_equal_pct_10y"],
+                        "pct_5y": val_raw_latest["full_a_pe_equal_pct_5y"],
+                    }
+                )
+            if val_raw_latest["full_a_pe_median"] is not None:
+                val_dispersion_items.append(
+                    {
+                        "label": "全A中位 PE (锚一)",
+                        "value_text": f"{val_raw_latest['full_a_pe_median']:.2f}x",
+                        "pct_10y": val_raw_latest["full_a_pe_median_pct_10y"],
+                        "pct_5y": val_raw_latest["full_a_pe_median_pct_5y"],
+                    }
+                )
+            if val_raw_latest["mktcap_to_gdp"] is not None:
+                val_dispersion_items.append(
+                    {
+                        "label": "总市值/GDP (巴菲特)",
+                        "value_text": f"{val_raw_latest['mktcap_to_gdp']*100:.1f}%",
+                        "pct_10y": val_raw_latest["mktcap_to_gdp_pct_10y"],
+                        "pct_5y": val_raw_latest["mktcap_to_gdp_pct_5y"],
+                    }
+                )
+    val_dispersion_svg = render_l2_valuation_dispersion_svg(val_dispersion_items)
+
+    # 锚三：国家队季报股数趋势图
+    nt_raw_latest: dict[str, Any] | None = None
+    nt_svg = _empty_svg(760, 195, "暂无国家队季报持仓趋势数据")
+    if "calc_l2_national_team_quarterly" in existing_l2_tables:
+        sql_nt = "SELECT * FROM calc_l2_national_team_quarterly"
+        params_nt: list[Any] = []
+        if report_date is not None:
+            sql_nt += " WHERE disclosure_deadline <= ?"
+            params_nt.append(report_date)
+        sql_nt += " ORDER BY report_period ASC"
+        df_nt = db.conn.execute(sql_nt, params_nt).df()
+        if not df_nt.empty:
+            nt_svg = render_l2_national_team_svg(df_nt)
+            last_nt = df_nt.iloc[-1]
+            nt_raw_latest = {
+                "report_period": str(pd.to_datetime(last_nt["report_period"]).date()),
+                "disclosure_deadline": str(pd.to_datetime(last_nt["disclosure_deadline"]).date()),
+                "total_shares_yi": f"{float(last_nt['total_shares']) / 1e8:,.1f} 亿股",
+                "common_shares_qoq_pct": float(last_nt["common_shares_qoq_pct"]) if pd.notna(last_nt["common_shares_qoq_pct"]) else None,
+                "common_shares_4q_pct": float(last_nt["common_shares_4q_pct"]) if pd.notna(last_nt["common_shares_4q_pct"]) else None,
+                "consecutive_increase_quarters": int(last_nt["consecutive_increase_quarters"]),
+                "consecutive_decrease_quarters": int(last_nt["consecutive_decrease_quarters"]),
+            }
+
+    # 验证二：19 只宽基 ETF 清洗速率轨道图 + 7 大家族资金流向拆解条
+    etf_raw_latest: dict[str, Any] | None = None
+    etf_flow_svg = _empty_svg(760, 225, "暂无 19 只宽基 ETF 清洗份额速率数据")
+    etf_cal_ver = "draft_v0"
+    try:
+        v_row = db.conn.execute(
+            "SELECT DISTINCT calibrated_version FROM ref_etf_pool WHERE is_active = TRUE AND calibrated_version IS NOT NULL ORDER BY calibrated_version LIMIT 1"
+        ).fetchone()
+        if v_row and v_row[0]:
+            etf_cal_ver = str(v_row[0])
+    except Exception:
+        pass
+    if "calc_l2_etf_flow_daily" in existing_l2_tables:
+        sql_etf = "SELECT * FROM calc_l2_etf_flow_daily"
+        params_etf: list[Any] = []
+        if report_date is not None:
+            sql_etf += " WHERE trade_date <= ?"
+            params_etf.append(report_date)
+        sql_etf += " ORDER BY trade_date ASC"
+        df_etf = db.conn.execute(sql_etf, params_etf).df()
+        if not df_etf.empty:
+            etf_flow_svg = render_l2_etf_flow_svg(
+                df_etf,
+                smooth_window=int(cfg.l2.etf_smooth_long_window),
+                band_sigma=float(cfg.l2.etf_band_sigma),
+                cal_version=etf_cal_ver,
+            )
+            last_etf = df_etf.iloc[-1]
+            etf_raw_latest = {
+                "trade_date": str(pd.to_datetime(last_etf["trade_date"]).date()),
+                "active_etf_count": int(last_etf["active_etf_count"]),
+                "pool_size": int(last_etf["pool_size"]),
+                "rate_5d_smooth": float(last_etf["rate_5d_smooth"]) if pd.notna(last_etf["rate_5d_smooth"]) else None,
+                "rate_20d_smooth": float(last_etf["rate_20d_smooth"]) if pd.notna(last_etf["rate_20d_smooth"]) else None,
+                "upper_band": float(last_etf["upper_band"]) if pd.notna(last_etf["upper_band"]) else None,
+                "lower_band": float(last_etf["lower_band"]) if pd.notna(last_etf["lower_band"]) else None,
+                "band_status": str(last_etf["band_status"]),
+                "cal_version": etf_cal_ver,
+                "smooth_window": int(cfg.l2.etf_smooth_long_window),
+                "band_sigma": float(cfg.l2.etf_band_sigma),
+            }
+    etf_family_rows = compute_etf_family_flows(db, report_date=report_date)
+    etf_family_svg = render_etf_family_bars_svg(etf_family_rows)
+
+    # 验证三：恒生指数 & 恒生科技中期趋势双联图
+    df_hk = pd.DataFrame()
+    hk_raw_latest: dict[str, Any] | None = None
+    hsi_svg, hstech_svg = render_l2_hk_trend_svgs(df_hk)
+    if "calc_l2_hk_trend_daily" in existing_l2_tables:
+        sql_hk = "SELECT * FROM calc_l2_hk_trend_daily"
+        params_hk: list[Any] = []
+        if report_date is not None:
+            sql_hk += " WHERE trade_date <= ?"
+            params_hk.append(report_date)
+        sql_hk += " ORDER BY trade_date ASC"
+        df_hk = db.conn.execute(sql_hk, params_hk).df()
+        if not df_hk.empty:
+            hsi_svg, hstech_svg = render_l2_hk_trend_svgs(df_hk)
+            last_hk = df_hk.iloc[-1]
+            hk_raw_latest = {
+                "trade_date": str(pd.to_datetime(last_hk["trade_date"]).date()),
+                "hsi_close": float(last_hk["hsi_close"]) if pd.notna(last_hk["hsi_close"]) else None,
+                "hsi_ma60": float(last_hk["hsi_ma60"]) if pd.notna(last_hk["hsi_ma60"]) else None,
+                "hsi_structure": str(last_hk["hsi_structure"]),
+                "hstech_close": float(last_hk["hstech_close"]) if pd.notna(last_hk["hstech_close"]) else None,
+                "hstech_ma60": float(last_hk["hstech_ma60"]) if pd.notna(last_hk["hstech_ma60"]) else None,
+                "hstech_structure": str(last_hk["hstech_structure"]),
             }
 
     snapshot = build_checkup_snapshot_from_db(db, cfg, checkup_date=report_date)
@@ -1002,6 +1319,25 @@ def build_offline_dashboard(
         if snapshot.min_item_as_of_date and snapshot.max_item_as_of_date
         else "—"
     )
+    hf_span_days = snapshot.high_freq_span_days
+    hf_span_range_txt = (
+        f"{snapshot.high_freq_min_date} ~ {snapshot.high_freq_max_date}"
+        if snapshot.high_freq_min_date and snapshot.high_freq_max_date
+        else "—"
+    )
+    l2_span_meta = {
+        "total_days": span_days,
+        "total_range": span_range_txt,
+        "hf_days": hf_span_days,
+        "hf_range": hf_span_range_txt,
+        "is_quarterly_lag_only": snapshot.is_quarterly_lag_only,
+        "has_abnormal_gap": snapshot.has_abnormal_cross_section_gap,
+        "hf_level": (
+            "danger"
+            if snapshot.has_abnormal_cross_section_gap
+            else ("warn" if (hf_span_days is not None and hf_span_days >= HIGH_FREQ_SPAN_CAUTION_DAYS) else "ok")
+        ),
+    }
 
     # 读取四句话审计记录（优先展示当前 active 记录，无则展示实时预览）
     audit_history = list_audit_records(db, limit=6)
@@ -1144,15 +1480,131 @@ def build_offline_dashboard(
         except Exception:
             pass
 
-    # 确定报告截点日期
+    # 确定报告截点日期与各层滞后告警、系统健康度 SLA 巡检
     candidate_dates = [d for d in (report_date, l1_as_of, if_as_of, pcr_as_of, l3_as_of) if d is not None]
     eff_report_date = report_date or (max(candidate_dates) if candidate_dates else now_sh.date())
 
-    # 渲染 Jinja2 模板
+    # 装配首屏 30 秒晨会驾驶舱（基准行情条、跨层张力/背离、审计临界距离雷达、Slice 3.2 实证基线）
+    benchmark_strip = build_benchmark_strip(
+        db,
+        report_date=report_date,
+        df_l1=df_l1,
+        df_hk=df_hk,
+        df_l3_sh=df_l3_sh,
+    )
+    if_preferred = [
+        r
+        for r in latest_if_rows
+        if r["contract_role"] in ("near_2", "quarter_1", "quarter_2")
+        and r["annualized_discount_rate"] is not None
+    ] or [r for r in latest_if_rows if r["annualized_discount_rate"] is not None]
+    if_primary = if_preferred[0] if if_preferred else None
+
+    l2_proximity = build_l2_trigger_proximity(
+        snapshot,
+        val_row=val_raw_latest,
+        erp_row=erp_raw_latest,
+        nt_row=nt_raw_latest,
+        if_primary=if_primary,
+        etf_row=etf_raw_latest,
+        hk_row=hk_raw_latest,
+        cfg=cfg,
+    )
+    cross_layer_insights = build_cross_layer_insights(
+        l1_raw=l1_raw_latest,
+        val_row=val_raw_latest,
+        erp_row=erp_raw_latest,
+        snapshot=snapshot,
+        l3_sh_raw=l3_sh_raw,
+    )
+    research_baselines = load_research_baselines(
+        cfg,
+        l1_regime=l1_raw_latest["overall_regime"] if l1_raw_latest else None,
+        snapshot=snapshot,
+        l3_sh_raw=l3_sh_raw,
+    )
+
+    as_of_lags = {
+        "l1": _compute_lag_meta(l1_as_of, eff_report_date, warn_days=7, danger_days=12),
+        "l3": _compute_lag_meta(l3_as_of, eff_report_date, warn_days=1, danger_days=4),
+        "if": _compute_lag_meta(if_as_of, eff_report_date, warn_days=1, danger_days=4),
+        "pcr": _compute_lag_meta(pcr_as_of, eff_report_date, warn_days=1, danger_days=4),
+    }
+
+    extra_secrets_for_health: tuple[str, ...] = ()
+    try:
+        kv = cfg.load_api_key().get_secret_value()
+        if kv:
+            extra_secrets_for_health = (kv,)
+    except RuntimeError:
+        pass
+
+    health_view: dict[str, Any] | None = None
+    try:
+        h_rep = collect_system_health(db, cfg, reference_date=eff_report_date)
+        st_cn_map = {"healthy": "正常 (healthy)", "warn": "需关注 (warn)", "degraded": "异常降级 (degraded)"}
+        st_cls_map = {"healthy": "badge-ok", "warn": "badge-neutral", "degraded": "badge-high"}
+        stale_or_missing = [f for f in h_rep.freshness if f.status != "ok"]
+        lagged_pills = [k.upper() for k, m in as_of_lags.items() if m["level"] in ("warn", "danger")]
+        eff_overall = h_rep.overall_status
+        if eff_overall == "healthy" and lagged_pills:
+            eff_overall = "warn"
+        issue_parts: list[str] = []
+        if lagged_pills:
+            issue_parts.append(f"高频截点滞后({', '.join(lagged_pills)})")
+        if stale_or_missing:
+            issue_parts.append(f"表 SLA 异常 {len(stale_or_missing)} 项")
+        if h_rep.audit_attention_needed:
+            issue_parts.append("审计需复核")
+        if h_rep.recent_etl_failed > 0:
+            issue_parts.append(f"近期 ETL 失败 {h_rep.recent_etl_failed} 次")
+
+        health_view = {
+            "overall_status": eff_overall,
+            "overall_label": st_cn_map.get(eff_overall, eff_overall),
+            "overall_badge_class": st_cls_map.get(eff_overall, "badge-na"),
+            "summary_note": " · ".join(issue_parts) if issue_parts else "全部 9 张核心派生表在 SLA 内且审计记录生效",
+            "reference_date": str(h_rep.reference_date),
+            "active_audit_id": h_rep.active_audit_id or "无生效记录",
+            "active_audit_days_remaining": h_rep.active_audit_days_remaining,
+            "audit_attention_needed": h_rep.audit_attention_needed,
+            "audit_attention_reason": (
+                _sanitize_offline_text(h_rep.audit_attention_reason, extra_secrets_for_health)
+                if h_rep.audit_attention_reason
+                else None
+            ),
+            "recent_etl_total": h_rep.recent_etl_total,
+            "recent_etl_failed": h_rep.recent_etl_failed,
+            "recent_etl_failures": [
+                {
+                    "job_name": f["job_name"],
+                    "started_at": str(f["started_at"])[:19],
+                    "error_message": _sanitize_offline_text(str(f["error_message"]), extra_secrets_for_health)[:160],
+                }
+                for f in h_rep.recent_etl_failures
+            ],
+            "freshness": [
+                {
+                    "layer": f.layer,
+                    "dataset": f.dataset,
+                    "latest_date": str(f.latest_date) if f.latest_date else "—",
+                    "age_txt": f"{f.age_days}d / {f.sla_max_days}d" if f.age_days is not None else f"— / {f.sla_max_days}d",
+                    "status": f.status,
+                    "status_label": {"ok": "正常", "stale": "超期", "missing": "缺失"}.get(f.status, f.status),
+                    "status_class": {"ok": "badge-ok", "stale": "badge-neutral", "missing": "badge-high"}.get(f.status, "badge-na"),
+                    "row_count": f.row_count,
+                }
+                for f in h_rep.freshness
+            ],
+        }
+    except Exception:
+        health_view = None
+
+    # 渲染 Jinja2 模板（显式包含 .j2 后缀确保自动 HTML 转义生效，防止 DTE<=0 等字符未转义）
     templates_dir = Path(__file__).resolve().parent / "templates"
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(templates_dir)),
-        autoescape=jinja2.select_autoescape(["html", "xml"]),
+        autoescape=jinja2.select_autoescape(["html", "xml", "j2"]),
     )
     template = env.get_template("dashboard.html.j2")
     html = template.render(
@@ -1163,27 +1615,47 @@ def build_offline_dashboard(
         l3_as_of=str(l3_as_of) if l3_as_of else "N/A",
         if_as_of=str(if_as_of) if if_as_of else "N/A",
         pcr_as_of=str(pcr_as_of) if pcr_as_of else "N/A",
+        as_of_lags=as_of_lags,
+        health=health_view,
+        benchmark_strip=benchmark_strip,
+        cross_layer_insights=cross_layer_insights,
         l1=l1_data,
         l1_corridor_svg=l1_corridor_svg,
+        l1_ribbon_svg=l1_ribbon_svg,
+        l1_fx_svg=l1_fx_svg,
         l3_panels=l3_panels,
+        l3_sh_summary=l3_panels.get("sh_sz", {}).get("latest"),
         checkup_items=checkup_items,
         valid_count=valid_count,
         consensus_status=consensus_status,
         span_days=span_days,
         span_range_txt=span_range_txt,
+        l2_span_meta=l2_span_meta,
         l2_counts={
             "high": snapshot.high_count,
             "neutral": snapshot.neutral_count,
             "low": snapshot.low_count,
             "na": snapshot.na_count,
         },
+        l2_proximity=l2_proximity,
+        val_dispersion_svg=val_dispersion_svg,
         erp_svg=erp_svg,
+        erp_drivers_svg=erp_drivers_svg,
         erp_latest=erp_latest,
+        nt_svg=nt_svg,
+        nt_latest=nt_raw_latest,
+        etf_flow_svg=etf_flow_svg,
+        etf_family_svg=etf_family_svg,
+        etf_latest=etf_raw_latest,
+        hsi_svg=hsi_svg,
+        hstech_svg=hstech_svg,
+        hk_latest=hk_raw_latest,
         audit_display=audit_display,
         audit_history=audit_history_rows,
         latest_if_rows=latest_if_rows,
         if_basis_svg=if_basis_svg,
         pcr_cards=pcr_cards,
+        research_baselines=research_baselines,
         l89=l89_info,
     )
 
@@ -1206,4 +1678,5 @@ def build_offline_dashboard(
         l2_valid_count=valid_count,
         l2_consensus=consensus_status,
         l2_span_days=span_days,
+        l2_high_freq_span_days=hf_span_days,
     )

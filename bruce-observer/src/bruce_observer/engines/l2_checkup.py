@@ -46,6 +46,12 @@ VALID_CONSENSUS_STATUSES: frozenset[str] = frozenset(
     }
 )
 
+# 季频披露项（存在法定季报披露周期滞后，应与日/周频项分开评估横截面异常错配）
+QUARTERLY_L2_ITEM_KEYS: frozenset[str] = frozenset({"anchor_3_national_team"})
+HIGH_FREQ_SPAN_CAUTION_DAYS: int = 7
+HIGH_FREQ_SPAN_WARN_DAYS: int = 15
+QUARTERLY_MAX_NORMAL_SPAN_DAYS: int = 150
+
 
 @dataclass(frozen=True)
 class CheckupItem:
@@ -121,6 +127,57 @@ class CheckupSnapshot:
     def item_map(self) -> dict[str, CheckupItem]:
         return {it.key: it for it in self.items}
 
+    @property
+    def high_freq_dates(self) -> list[date]:
+        """剔除季频项（如锚三国家队季报）后的高频观察项有效数据截点列表。"""
+        return [
+            it.as_of_date
+            for it in self.items
+            if it.key not in QUARTERLY_L2_ITEM_KEYS
+            and it.rating != "N/A"
+            and it.as_of_date is not None
+        ]
+
+    @property
+    def high_freq_min_date(self) -> date | None:
+        dts = self.high_freq_dates
+        return min(dts) if dts else None
+
+    @property
+    def high_freq_max_date(self) -> date | None:
+        dts = self.high_freq_dates
+        return max(dts) if dts else None
+
+    @property
+    def high_freq_span_days(self) -> int | None:
+        """剔除季频锚三后，高频 5 项的横截面最大日期跨度（自然日）。"""
+        dts = self.high_freq_dates
+        if not dts:
+            return None
+        return (max(dts) - min(dts)).days
+
+    @property
+    def has_abnormal_cross_section_gap(self) -> bool:
+        """判断是否存在异常截面错配（高频 5 项跨度 >= 15 天，或总跨度超季报 SLA 150 天）。"""
+        hf = self.high_freq_span_days
+        if hf is not None and hf >= HIGH_FREQ_SPAN_WARN_DAYS:
+            return True
+        if self.cross_section_span_days is not None and self.cross_section_span_days > QUARTERLY_MAX_NORMAL_SPAN_DAYS:
+            return True
+        return False
+
+    @property
+    def is_quarterly_lag_only(self) -> bool:
+        """总跨度 >= 30 天但高频 5 项齐整（< 15 天），即跨度完全源于季报制度性披露滞后。"""
+        hf = self.high_freq_span_days
+        return (
+            self.cross_section_span_days is not None
+            and self.cross_section_span_days >= 30
+            and hf is not None
+            and hf < HIGH_FREQ_SPAN_WARN_DAYS
+            and not self.has_abnormal_cross_section_gap
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "snapshot_id": self.snapshot_id,
@@ -134,6 +191,8 @@ class CheckupSnapshot:
             "min_item_as_of_date": self.min_item_as_of_date.isoformat() if self.min_item_as_of_date else None,
             "max_item_as_of_date": self.max_item_as_of_date.isoformat() if self.max_item_as_of_date else None,
             "cross_section_span_days": self.cross_section_span_days,
+            "high_freq_span_days": self.high_freq_span_days,
+            "is_quarterly_lag_only": self.is_quarterly_lag_only,
             "consensus_status": self.consensus_status,
             "items": [it.to_dict() for it in self.items],
         }
@@ -264,10 +323,23 @@ def format_four_sentences(
 
     na_part = f"、{snapshot.na_count} 项 N/A" if snapshot.na_count > 0 else ""
     if snapshot.min_item_as_of_date and snapshot.max_item_as_of_date and snapshot.cross_section_span_days is not None:
-        span_note = (
-            f"横截面日期 {snapshot.min_item_as_of_date} ~ {snapshot.max_item_as_of_date}，最大跨度 {snapshot.cross_section_span_days} 天"
-            + ("（截面显著错配，需警惕滞后差异）" if snapshot.cross_section_span_days >= 30 else "（截面较齐整）")
-        )
+        hf_span = snapshot.high_freq_span_days
+        if snapshot.has_abnormal_cross_section_gap:
+            hf_part = f"高频5项跨度 {hf_span} 天，" if hf_span is not None else ""
+            span_note = (
+                f"横截面日期 {snapshot.min_item_as_of_date} ~ {snapshot.max_item_as_of_date}，"
+                f"最大跨度 {snapshot.cross_section_span_days} 天（{hf_part}截面显著错配，需警惕滞后差异）"
+            )
+        elif snapshot.is_quarterly_lag_only:
+            span_note = (
+                f"横截面日期 {snapshot.min_item_as_of_date} ~ {snapshot.max_item_as_of_date}，"
+                f"全6项最大跨度 {snapshot.cross_section_span_days} 天（含锚三季报制度性滞后；高频5项跨度 {hf_span} 天，核心截面齐整）"
+            )
+        else:
+            span_note = (
+                f"横截面日期 {snapshot.min_item_as_of_date} ~ {snapshot.max_item_as_of_date}，"
+                f"最大跨度 {snapshot.cross_section_span_days} 天（截面较齐整）"
+            )
     else:
         span_note = "横截面日期暂缺"
 
@@ -560,6 +632,15 @@ def build_checkup_snapshot_from_db(
 
     # 5. 【验证二】19 只宽基 ETF 清洗份额变化速率
     k5, r5, n5 = CANONICAL_L2_ITEMS[4]
+    ver_row = db.conn.execute(
+        "SELECT DISTINCT calibrated_version FROM ref_etf_pool WHERE is_active = TRUE AND calibrated_version IS NOT NULL ORDER BY calibrated_version LIMIT 1"
+    ).fetchone()
+    etf_cal_ver = str(ver_row[0]) if ver_row and ver_row[0] else "draft_v0"
+    etf_long_win = int(cfg.l2.etf_smooth_long_window)
+    etf_short_win = int(cfg.l2.etf_smooth_short_window)
+    etf_sigma = float(cfg.l2.etf_band_sigma)
+    etf_window_label = f"{etf_long_win}D清洗份额速率(±{etf_sigma:g}σ · {etf_cal_ver})"
+
     row5 = db.conn.execute(
         """
         SELECT trade_date, active_etf_count, pool_size, rate_5d_smooth, rate_20d_smooth,
@@ -574,14 +655,14 @@ def build_checkup_snapshot_from_db(
     if row5:
         dt5, act5, pool5, r5d, r20d, bst5, rat5, text5 = row5
         if r20d is not None:
-            metric5 = f"20D速率 {r20d * 100:+.2f}% ({act5}/{pool5}只)"
+            metric5 = f"{etf_long_win}D速率 {r20d * 100:+.2f}% ({act5}/{pool5}只)"
         elif r5d is not None:
-            metric5 = f"5D速率 {r5d * 100:+.2f}% ({act5}/{pool5}只)"
+            metric5 = f"{etf_short_win}D速率 {r5d * 100:+.2f}% ({act5}/{pool5}只)"
         else:
             metric5 = f"{act5}/{pool5}只 (历史不足)"
-        items.append(CheckupItem(k5, r5, n5, str(rat5), dt5, str(text5), metric5, "20D清洗份额速率(draft_v0)"))
+        items.append(CheckupItem(k5, r5, n5, str(rat5), dt5, str(text5), metric5, etf_window_label))
     else:
-        items.append(CheckupItem(k5, r5, n5, "N/A", None, "尚未计算验证二宽基 ETF 份额速率，请运行 bruce calc --layer l2", "N/A", "20D清洗份额速率"))
+        items.append(CheckupItem(k5, r5, n5, "N/A", None, "尚未计算验证二宽基 ETF 份额速率，请运行 bruce calc --layer l2", "N/A", etf_window_label))
 
     # 6. 【验证三】恒生指数 & 恒生科技中期趋势
     k6, r6, n6 = CANONICAL_L2_ITEMS[5]

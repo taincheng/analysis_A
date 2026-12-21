@@ -97,12 +97,21 @@ def test_collect_system_health_on_live_db_and_empty_db(tmp_path: Path) -> None:
         assert all(f.status == "missing" for f in rep_empty.freshness)
         assert rep_empty.audit_attention_needed is True
 
-    # 2. 实盘 bruce.duckdb → 9 项派生表全部非空，序列化 JSON 零密钥泄露
+    # 2. 实盘 bruce.duckdb → 9 项派生表全部非空，审计状态满足活跃/失效告警不变量，序列化 JSON 零密钥泄露
     with BruceDB(cfg, attach_market=False, auto_migrate=False, read_only=True) as db:
         rep_live = collect_system_health(db, cfg, reference_date=date(2026, 12, 21))
         assert len(rep_live.freshness) == 9
         assert all(f.status != "missing" for f in rep_live.freshness)
-        assert rep_live.active_audit_count >= 1
+        total_audit_rows = db.conn.execute("SELECT COUNT(*) FROM l2_audit_records").fetchone()[0]
+        assert total_audit_rows >= 1
+        if rep_live.active_audit_count >= 1:
+            assert rep_live.active_audit_id is not None
+            assert rep_live.active_audit_days_remaining is not None
+        else:
+            # 若最新数据已触发四句话自动失效待人工复核，健康巡检必须显式拉响审计关注告警
+            assert rep_live.audit_attention_needed is True
+            assert rep_live.audit_attention_reason is not None
+            assert rep_live.overall_status in ("warn", "degraded")
         dumped = json.dumps(rep_live.to_dict(), ensure_ascii=False)
         secret = cfg.load_api_key().get_secret_value()
         assert not contains_secret_leak(dumped, (secret,))

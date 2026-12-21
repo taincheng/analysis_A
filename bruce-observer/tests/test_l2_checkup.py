@@ -269,3 +269,47 @@ def test_audit_invalidation_all_remaining_triggers(tmp_path: Path) -> None:
         assert brk_res is not None
         assert brk_res[0] == "invalidated"
         assert "consensus_broken_or_reversed" in brk_res[2]
+
+
+def test_cross_section_span_splits_quarterly_lag_from_high_freq_gap() -> None:
+    """区分季报固有滞后（高频5项齐整）与高频项异常错配，消除全年假红灯。"""
+    # 场景 A：高频 5 项全部落在 12-17 ~ 12-18（仅 1 天），仅季频锚三为三季报 09-30（总跨度 79 天）
+    items_q_only = _make_six_items(
+        ("中性", "中性", "中性", "偏低", "中性", "偏低"),
+        (
+            date(2026, 12, 17),
+            date(2026, 12, 17),
+            date(2026, 9, 30),  # 锚三：季频国家队
+            date(2026, 12, 18),
+            date(2026, 12, 18),
+            date(2026, 12, 17),
+        ),
+    )
+    snap_q = evaluate_checkup_snapshot(items_q_only, checkup_date=date(2026, 12, 18))
+    assert snap_q.cross_section_span_days == 79
+    assert snap_q.high_freq_span_days == 1
+    assert snap_q.is_quarterly_lag_only is True
+    assert snap_q.has_abnormal_cross_section_gap is False
+    _, _, s3_q, _ = format_four_sentences(snap_q)
+    assert "制度性滞后" in s3_q
+    assert "高频5项跨度 1 天" in s3_q
+    assert "截面显著错配" not in s3_q
+
+    # 场景 B：高频 5 项自身存在 40 天断档 → 必须触发 has_abnormal_cross_section_gap
+    items_bad = _make_six_items(
+        ("偏高", "中性", "中性", "中性", "偏低", "偏低"),
+        (
+            date(2026, 11, 8),  # 锚一断更 40 天
+            date(2026, 12, 17),
+            date(2026, 9, 30),
+            date(2026, 12, 18),
+            date(2026, 12, 18),
+            date(2026, 12, 17),
+        ),
+    )
+    snap_bad = evaluate_checkup_snapshot(items_bad, checkup_date=date(2026, 12, 18))
+    assert snap_bad.high_freq_span_days == 40
+    assert snap_bad.has_abnormal_cross_section_gap is True
+    assert snap_bad.is_quarterly_lag_only is False
+    _, _, s3_bad, _ = format_four_sentences(snap_bad)
+    assert "截面显著错配" in s3_bad

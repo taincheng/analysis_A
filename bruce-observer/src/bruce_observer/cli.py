@@ -924,12 +924,23 @@ def verify_l89(
 
 def _render_checkup_snapshot(snapshot: CheckupSnapshot) -> None:
     """在终端渲染严格禁打分的 L2 四列体检表。"""
-    span_txt = (
-        f"{snapshot.cross_section_span_days} 天 ({snapshot.min_item_as_of_date} ~ {snapshot.max_item_as_of_date})"
-        if snapshot.cross_section_span_days is not None
-        else "N/A"
-    )
-    span_style = "bold red" if (snapshot.cross_section_span_days or 0) >= 30 else "green"
+    hf_span = snapshot.high_freq_span_days
+    if snapshot.cross_section_span_days is not None:
+        if snapshot.is_quarterly_lag_only:
+            span_txt = (
+                f"高频5项 {hf_span} 天 ({snapshot.high_freq_min_date} ~ {snapshot.high_freq_max_date}) | "
+                f"全6项 {snapshot.cross_section_span_days} 天 (含锚三季报滞后)"
+            )
+            span_style = "green" if (hf_span or 0) < 7 else "yellow"
+        else:
+            hf_part = f" / 高频5项 {hf_span} 天" if hf_span is not None and hf_span != snapshot.cross_section_span_days else ""
+            span_txt = (
+                f"{snapshot.cross_section_span_days} 天 ({snapshot.min_item_as_of_date} ~ {snapshot.max_item_as_of_date}){hf_part}"
+            )
+            span_style = "bold red" if snapshot.has_abnormal_cross_section_gap else ("yellow" if (hf_span or 0) >= 7 else "green")
+    else:
+        span_txt = "N/A"
+        span_style = "dim"
     cons_style = {
         "多数一致(偏高)": "bold red",
         "多数一致(偏低)": "bold blue",

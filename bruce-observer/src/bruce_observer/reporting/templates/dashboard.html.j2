@@ -82,6 +82,165 @@
       border: 1px solid var(--border);
     }
     .pill strong { color: var(--ink); font-weight: 600; }
+    .pill-warn { background: var(--amber-bg); border-color: #ebd7ad; color: #7c4d0d; }
+    .pill-danger { background: var(--red-bg); border-color: #f0c9c4; color: var(--red); }
+    .lag-tag {
+      display: inline-block;
+      padding: 0 5px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(24, 26, 31, 0.08);
+    }
+    .pill-warn .lag-tag { background: #f3dfb7; color: #7c4d0d; }
+    .pill-danger .lag-tag { background: #f7cfc9; color: var(--red); }
+    .health-panel {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: #faf9f6;
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .health-panel summary {
+      cursor: pointer;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      list-style: none;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .health-panel summary::-webkit-details-marker { display: none; }
+    .health-arrow::before { content: "▸ "; color: var(--blue); }
+    .health-panel[open] .health-arrow::before { content: "▾ "; }
+    .pcr-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      background: #fcfbf9;
+      display: flex;
+      flex-direction: column;
+    }
+    .pcr-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 6px;
+      min-height: 40px;
+      margin-bottom: 8px;
+    }
+    .pcr-chart-wrap { margin-top: auto; }
+    .rationale-list {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+    .rationale-list li { margin-bottom: 3px; }
+    .color-legend {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    /* Sticky Jump Nav */
+    .jump-nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      background: rgba(246, 245, 240, 0.94);
+      backdrop-filter: blur(6px);
+      padding: 8px 12px;
+      margin: -4px 0 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    .jump-nav a {
+      text-decoration: none;
+      color: var(--ink-secondary);
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-weight: 600;
+    }
+    .jump-nav a:hover { background: var(--surface); color: var(--ink); }
+
+    /* Executive Cockpit */
+    .bench-strip {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 1080px) { .bench-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .bench-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .bench-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .bench-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--ink-secondary); }
+    .bench-val { font-size: 18px; font-weight: 700; margin-top: 3px; color: var(--ink); }
+    .bench-d1 { font-size: 12px; font-weight: 700; margin-left: 4px; }
+    .chg-up { color: var(--red); }
+    .chg-down { color: var(--green); }
+    .chg-flat { color: var(--ink-muted); }
+    .bench-sub { margin-top: 4px; font-size: 10.5px; color: var(--ink-muted); line-height: 1.4; }
+
+    .cockpit-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 13px 15px;
+    }
+    .cockpit-layer-lbl { font-size: 11.5px; font-weight: 700; color: var(--ink-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .cockpit-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    .cockpit-big { font-size: 17px; font-weight: 700; color: var(--ink); }
+    .cockpit-meta { margin-top: 7px; font-size: 12px; color: var(--ink-secondary); line-height: 1.5; }
+
+    .insight-list { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; }
+    .insight-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 8px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12.5px;
+      color: var(--ink);
+    }
+    .insight-warn { border-left: 4px solid var(--amber); background: #fffdf8; }
+    .insight-danger { border-left: 4px solid var(--red); background: #fffaf9; }
+    .insight-info { border-left: 4px solid var(--blue); background: #f8fbff; }
+    .insight-ok { border-left: 4px solid var(--green); background: #f8fdfb; }
+
+    .sub-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+    .prox-box {
+      margin-top: 14px;
+      padding: 13px 16px;
+      background: #fcfbf8;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .prox-near td { background: #fffaf0; }
+    .row-match td { background: #eef6ff; font-weight: 600; }
+
+    @media print {
+      body { background: #ffffff; }
+      .jump-nav, .tab-group { display: none !important; }
+      .container { max-width: 100%; padding: 0; }
+      .card, .topbar, .cockpit-card, .audit-box, .prox-box { box-shadow: none; break-inside: avoid; }
+      details.research-panel, details.health-panel { break-inside: avoid; }
+    }
     .disclaimer-bar {
       margin-top: 12px;
       padding: 9px 12px;
@@ -269,27 +428,214 @@
     <div class="topbar-head">
       <div>
         <h1 class="brand-title">Bruce Observer · 布鲁斯观察法量化追踪看板</h1>
-        <p class="brand-sub">三层资金追踪、市场状态体检与实证研究系统（Phase 2 三层全框架 · 零外部依赖单文件离线版）</p>
+        <p class="brand-sub">三层资金追踪、市场状态体检与量化实证系统（单文件离线投研版 · 零外部依赖）</p>
       </div>
-      <div class="pill"><strong>版本</strong> v{{ version }}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        {% if health %}
+        <span class="badge {{ health.overall_badge_class }}">数据健康：{{ health.overall_label }}</span>
+        {% endif %}
+        <div class="pill"><strong>版本</strong> v{{ version }}</div>
+      </div>
     </div>
     <div class="meta-pills">
       <span class="pill"><strong>数据来源</strong> 同花顺金融数据 API + 人行/CFETS/中债/上深交所/新浪/东财数据中心</span>
       <span class="pill"><strong>报告截点</strong> <span class="num">{{ report_date }}</span></span>
-      <span class="pill"><strong>L1 环境截点</strong> <span class="num">{{ l1_as_of }}</span></span>
+      <span class="pill {{ 'pill-danger' if as_of_lags.l1.level == 'danger' else 'pill-warn' if as_of_lags.l1.level == 'warn' else '' }}">
+        <strong>L1 环境截点</strong> <span class="num">{{ l1_as_of }}</span>
+        {% if as_of_lags.l1.level in ('warn', 'danger') %}<span class="lag-tag">{{ as_of_lags.l1.label }}</span>{% endif %}
+      </span>
       <span class="pill"><strong>L2 体检</strong> <span class="num">{{ valid_count }}/6</span> · {{ consensus_status }}</span>
-      <span class="pill"><strong>L3 微观截点</strong> <span class="num">{{ l3_as_of }}</span>（后复权）</span>
-      <span class="pill"><strong>IF 基差截点</strong> <span class="num">{{ if_as_of }}</span>（不复权）</span>
-      <span class="pill"><strong>期权 PCR 截点</strong> <span class="num">{{ pcr_as_of }}</span></span>
+      <span class="pill {{ 'pill-danger' if as_of_lags.l3.level == 'danger' else 'pill-warn' if as_of_lags.l3.level == 'warn' else '' }}">
+        <strong>L3 微观截点</strong> <span class="num">{{ l3_as_of }}</span>（后复权）
+        {% if as_of_lags.l3.level in ('warn', 'danger') %}<span class="lag-tag">{{ as_of_lags.l3.label }}</span>{% endif %}
+      </span>
+      <span class="pill {{ 'pill-danger' if as_of_lags.if.level == 'danger' else 'pill-warn' if as_of_lags.if.level == 'warn' else '' }}">
+        <strong>IF 基差截点</strong> <span class="num">{{ if_as_of }}</span>（不复权）
+        {% if as_of_lags.if.level in ('warn', 'danger') %}<span class="lag-tag">{{ as_of_lags.if.label }}</span>{% endif %}
+      </span>
+      <span class="pill {{ 'pill-danger' if as_of_lags.pcr.level == 'danger' else 'pill-warn' if as_of_lags.pcr.level == 'warn' else '' }}">
+        <strong>期权 PCR 截点</strong> <span class="num">{{ pcr_as_of }}</span>
+        {% if as_of_lags.pcr.level in ('warn', 'danger') %}<span class="lag-tag">{{ as_of_lags.pcr.label }}</span>{% endif %}
+      </span>
       <span class="pill"><strong>生成时间</strong> <span class="num">{{ generated_at }}</span></span>
     </div>
     <div class="disclaimer-bar">
       核心纪律：状态描述 ≠ 择时指令。本系统仅呈现客观市场状态枚举、分布分位与统计切片，严禁对结构层打分，不预测点位，不构成任何投资建议。
     </div>
+    {% if health %}
+    <details class="health-panel">
+      <summary>
+        <span><span class="health-arrow"></span>系统数据健康度与 SLA 巡检（基准日 <span class="num">{{ health.reference_date }}</span>）：<span style="font-weight:400;color:var(--ink-secondary);">{{ health.summary_note }}</span></span>
+        <span class="num" style="font-weight:400;color:var(--ink-muted);">活跃审计 {{ health.active_audit_id }}{% if health.active_audit_days_remaining is not none %}（余 {{ health.active_audit_days_remaining }}d）{% endif %} · 近25次ETL失败 {{ health.recent_etl_failed }} 次</span>
+      </summary>
+      <div style="margin-top:10px;">
+        <table>
+          <thead>
+            <tr><th>层级</th><th>核心派生数据集</th><th>最新截点</th><th class="num-col">滞后 / SLA上限</th><th class="num-col">行数</th><th>状态</th></tr>
+          </thead>
+          <tbody>
+            {% for f in health.freshness %}
+            <tr>
+              <td><strong>{{ f.layer }}</strong></td>
+              <td>{{ f.dataset }}</td>
+              <td class="num">{{ f.latest_date }}</td>
+              <td class="num num-col">{{ f.age_txt }}</td>
+              <td class="num num-col">{{ f.row_count }}</td>
+              <td><span class="badge {{ f.status_class }}">{{ f.status_label }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% if health.audit_attention_needed and health.audit_attention_reason %}
+        <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:var(--amber-bg);color:#7c4d0d;">
+          <strong>审计复核提醒：</strong>{{ health.audit_attention_reason }}
+        </div>
+        {% endif %}
+        {% if health.recent_etl_failures %}
+        <div style="margin-top:8px;font-size:11.5px;color:var(--red);">
+          <strong>近期失败 ETL 摘要：</strong>
+          <ul style="margin:4px 0 0;padding-left:18px;">
+            {% for err in health.recent_etl_failures %}
+            <li><span class="num">{{ err.started_at }}</span> [{{ err.job_name }}] {{ err.error_message }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
   </header>
 
+  <!-- 顶部快捷锚点导航 -->
+  <nav class="jump-nav" aria-label="看板快捷导航">
+    <strong style="color:var(--ink);margin-right:4px;">快捷导航</strong>
+    <a href="#cockpit">晨会驾驶舱</a>
+    <a href="#sec-l1">L1 环境层</a>
+    <a href="#sec-l2">L2 体检表 &amp; 6图</a>
+    <a href="#sec-audit">四句话 &amp; 临界雷达</a>
+    <a href="#sec-l3">L3 波动层</a>
+    <a href="#sec-research">十年实证基线</a>
+    <a href="#sec-l89">L89 假说实证</a>
+  </nav>
+
+  <!-- 首屏：30 秒晨会驾驶舱（基准行情 + 三维状态坐标 + 跨层张力提炼） -->
+  <section id="cockpit" class="section" style="margin-top:8px;">
+    <div class="section-header">
+      <h2 class="section-title">晨会总览驾驶舱（30 秒三维状态坐标 · 基准行情 · 跨层张力）</h2>
+      <span class="section-tag">相位决定数值含义：L1 定分母水位 → L2 定中期位置 → L3 验短期真伪</span>
+    </div>
+
+    {% if benchmark_strip %}
+    <div class="bench-strip">
+      {% for b in benchmark_strip %}
+      <div class="bench-card">
+        <div class="bench-head">
+          <strong>{{ b.name }}</strong>
+          <span class="num">{{ b.as_of[5:] }}</span>
+        </div>
+        <div class="bench-val num">
+          {{ b.value }}
+          {% if b.d1_val is not none %}
+            {% if b.invert_color %}
+              {% set d1_cls = 'chg-down' if b.d1_val > 0 else ('chg-up' if b.d1_val < 0 else 'chg-flat') %}
+            {% else %}
+              {% set d1_cls = 'chg-up' if b.d1_val > 0 else ('chg-down' if b.d1_val < 0 else 'chg-flat') %}
+            {% endif %}
+            <span class="bench-d1 {{ d1_cls }}">{{ b.d1_txt }}</span>
+          {% endif %}
+        </div>
+        <div class="bench-sub num">
+          {% if b.is_amount_card %}
+            量比 {{ b.d5_txt }} · {{ b.d20_txt }}
+          {% else %}
+            5D {{ b.d5_txt }} · 20D {{ b.d20_txt }}<br>60D {{ b.d60_txt }}
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="grid-3">
+      <div class="cockpit-card">
+        <div class="cockpit-layer-lbl">第一层 · L1 宏观环境水位（慢变量）</div>
+        <div class="cockpit-main">
+          {% if l1 %}
+            {% if l1.overall_regime == '偏松' %}<span class="badge badge-ok" style="font-size:13.5px;">{{ l1.overall_regime }}</span>
+            {% elif l1.overall_regime == '偏紧' %}<span class="badge badge-high" style="font-size:13.5px;">{{ l1.overall_regime }}</span>
+            {% elif l1.overall_regime == '紧平衡' %}<span class="badge badge-neutral" style="font-size:13.5px;">{{ l1.overall_regime }}</span>
+            {% else %}<span class="badge badge-na">{{ l1.overall_regime }}</span>{% endif %}
+            <span class="pill">持续 <strong class="num">{{ l1.regime_streak_days }}</strong> 观测日</span>
+          {% else %}
+            <span class="badge badge-na">待同步计算</span>
+          {% endif %}
+        </div>
+        {% if l1 %}
+        <div class="cockpit-meta">
+          估值×利率：<strong>{{ l1.val_rate_badge_label }}</strong>（300 PE 10Y {{ l1.hs300_pe_pct_10y }}）<br>
+          资金价：DR007 {{ l1.dr007 }}（相对锚 {{ l1.dr007_spread_bp }} · Δ5D <span class="num">{{ l1.dr007_spread_d5 }}</span>）<br>
+          中债10Y {{ l1.cn_10y_cgb }}（Δ20D <span class="num">{{ l1.cn10y_d20 }}</span>） · 利差 {{ l1.cn_us_spread_bp }}
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="cockpit-card">
+        <div class="cockpit-layer-lbl">第二层 · L2 结构位置体检（中变量 · 禁打分）</div>
+        <div class="cockpit-main">
+          {% if consensus_status == '多数一致(偏高)' %}<span class="badge badge-high" style="font-size:13.5px;">{{ consensus_status }}</span>
+          {% elif consensus_status == '多数一致(偏低)' %}<span class="badge badge-low" style="font-size:13.5px;">{{ consensus_status }}</span>
+          {% elif consensus_status in ('多数一致(中性)', '分歧') %}<span class="badge badge-neutral" style="font-size:13.5px;">{{ consensus_status }}</span>
+          {% else %}<span class="badge badge-na">{{ consensus_status }}</span>{% endif %}
+          <span class="pill"><strong class="num">{{ valid_count }}/6</strong>（低{{ l2_counts.low }}/中{{ l2_counts.neutral }}/高{{ l2_counts.high }}）</span>
+        </div>
+        <div class="cockpit-meta">
+          {% if l2_span_meta.hf_days is not none %}
+            高频5项跨度 <strong class="num">{{ l2_span_meta.hf_days }}d</strong>（全6项含季报 {{ l2_span_meta.total_days }}d）<br>
+          {% endif %}
+          审计台账：
+          {% if audit_display.is_committed %}
+            <span style="color:var(--green);font-weight:600;">已签发生效 ({{ audit_display.created_date }})</span>
+          {% else %}
+            <span style="color:var(--amber);font-weight:600;">待人工复核重签 (--commit-audit)</span>
+          {% endif %}
+          {% if erp_latest %}<br>锚二 ERP <span class="num">{{ erp_latest.erp_pct }}</span> ({{ erp_latest.zscore }}) · 盈利 {{ erp_latest.ey_contrib }} / 利率 {{ erp_latest.bond_contrib }}{% endif %}
+        </div>
+      </div>
+
+      <div class="cockpit-card">
+        <div class="cockpit-layer-lbl">第三层 · L3 短期波动结构（快变量 · 沪深口径）</div>
+        <div class="cockpit-main">
+          {% if l3_sh_summary %}
+            <span class="badge badge-dim" style="font-size:12.5px;">{{ l3_sh_summary.regime }}</span>
+            <span class="pill">{{ l3_sh_summary.quadrant.split('（')[0] }}</span>
+          {% else %}
+            <span class="badge badge-na">暂无 L3 数据</span>
+          {% endif %}
+        </div>
+        {% if l3_sh_summary %}
+        <div class="cockpit-meta">
+          广度 <strong class="num">{{ l3_sh_summary.breadth_pct }}</strong>（Δ1D <span class="num">{{ l3_sh_summary.breadth_d1_pp }}</span>） · 额价差 <strong class="num">{{ l3_sh_summary.spread_pp }}</strong>（Δ1D <span class="num">{{ l3_sh_summary.spread_d1_pp }}</span>）<br>
+          成交额 <strong class="num">{{ "%.0f"|format(l3_sh_summary.total_amount_yi) }} 亿</strong>（Δ1D <span class="num">{{ l3_sh_summary.amount_d1_pct }}</span>） · 20D量比 <strong class="num">{{ l3_sh_summary.vol_ratio_20d }}</strong><br>
+          截点 <span class="num">{{ l3_sh_summary.trade_date }}</span> · TRIN <span class="num">{{ l3_sh_summary.trin }}</span>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if cross_layer_insights %}
+    <div class="insight-list">
+      {% for ins in cross_layer_insights %}
+      <div class="insight-item insight-{{ ins.level }}">
+        <span class="badge {{ 'badge-high' if ins.level == 'danger' else 'badge-neutral' if ins.level == 'warn' else 'badge-low' if ins.level == 'info' else 'badge-ok' }}">{{ ins.tag }}</span>
+        <span>{{ ins.text }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
   <!-- 第一层：环境层（慢变量 · 季度至跨年） -->
-  <section class="section">
+  <section id="sec-l1" class="section">
     <div class="section-header">
       <h2 class="section-title">第一层：环境层（慢变量 · 季度至跨年）</h2>
       <span class="section-tag">
@@ -319,7 +665,7 @@
       <div class="card">
         <div class="card-head">
           <h3 class="card-title">① 估值 × 利率</h3>
-          <span class="badge badge-neutral">极度左侧背景</span>
+          <span class="badge {{ l1.val_rate_badge_class }}">{{ l1.val_rate_badge_label }}</span>
         </div>
         <div class="kpi-row" style="margin-bottom:6px;">
           <div class="kpi-box">
@@ -330,7 +676,7 @@
           <div class="kpi-box">
             <div class="kpi-label">中债 10Y 收益率</div>
             <div class="kpi-val num">{{ l1.cn_10y_cgb }}</div>
-            <div class="kpi-sub">60D 趋势：{{ l1.cn_10y_trend_60d }}</div>
+            <div class="kpi-sub">60D {{ l1.cn_10y_trend_60d }} · Δ20D {{ l1.cn10y_d20 }}</div>
           </div>
         </div>
       </div>
@@ -343,7 +689,7 @@
           <div class="kpi-box">
             <div class="kpi-label">DR007（20D均 {{ l1.dr007_20d_avg }}）</div>
             <div class="kpi-val num">{{ l1.dr007 }}</div>
-            <div class="kpi-sub">相对锚 {{ l1.dr007_spread_bp }} · 20D触上限 {{ l1.ceiling_touches }} 次</div>
+            <div class="kpi-sub">相对锚 {{ l1.dr007_spread_bp }}（Δ5D {{ l1.dr007_spread_d5 }}）· 触上限 {{ l1.ceiling_touches }}次</div>
           </div>
           <div class="kpi-box">
             <div class="kpi-label">1Y AAA NCD / 5D OMO</div>
@@ -361,23 +707,49 @@
           <div class="kpi-box">
             <div class="kpi-label">中美 10Y 利差</div>
             <div class="kpi-val num">{{ l1.cn_us_spread_bp }}</div>
-            <div class="kpi-sub">CN10Y − US10Y</div>
+            <div class="kpi-sub">CN10Y − US10Y · Δ20D {{ l1.cn_us_d20 }}</div>
           </div>
           <div class="kpi-box">
             <div class="kpi-label">USDCNH / HIBOR 1W</div>
             <div class="kpi-val num" style="font-size:15.5px;">{{ l1.usdcnh }}</div>
-            <div class="kpi-sub">CNH HIBOR 1W: {{ l1.cnh_hibor_1w }}</div>
+            <div class="kpi-sub">60D {{ l1.usdcnh_d60 }} · HIBOR 1W {{ l1.cnh_hibor_1w }}</div>
           </div>
         </div>
       </div>
     </div>
-    <div class="card">
-      <div class="card-head">
-        <h3 class="card-title">DR007 相对动态政策利率锚与临时正/逆回购走廊走势（近 1 年）</h3>
-        <span class="badge badge-ok">生效锚 {{ l1.anchor_effective }} ({{ l1.anchor_regime }})</span>
+    <div class="card" style="margin-bottom:14px;">
+      {{ l1_ribbon_svg | safe }}
+    </div>
+    <div class="grid-2" style="margin-bottom:14px;">
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title">DR007 相对动态政策利率锚与走廊（近 1 年）</h3>
+          <span class="badge badge-ok">生效锚 {{ l1.anchor_effective }}</span>
+        </div>
+        {{ l1_corridor_svg | safe }}
       </div>
-      {{ l1_corridor_svg | safe }}
-      <p style="margin:10px 0 0;font-size:12px;color:var(--ink-secondary);">{{ l1.rationale }}</p>
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title">中美 10Y 利差 vs 离岸人民币 USDCNH（近 1 年）</h3>
+          <span class="badge {{ 'badge-low' if l1.fx_regime_shift else 'badge-neutral' }}">{{ '顺差结汇范式' if l1.fx_regime_shift else '利差约束' }}</span>
+        </div>
+        {{ l1_fx_svg | safe }}
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head" style="margin-bottom:4px;">
+        <h3 class="card-title">L1 三组定性依据拆解</h3>
+        <span class="badge badge-na">截点 {{ l1.as_of_date }}</span>
+      </div>
+      {% if l1.rationale_items %}
+      <ul class="rationale-list">
+        {% for seg in l1.rationale_items %}
+        <li>{{ seg }}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p style="margin:6px 0 0;font-size:12px;color:var(--ink-secondary);">{{ l1.rationale }}</p>
+      {% endif %}
     </div>
     {% else %}
     <div class="grid-3">
@@ -407,15 +779,22 @@
   </section>
 
   <!-- 第二层：结构层（禁打分体检表） -->
-  <section class="section">
+  <section id="sec-l2" class="section">
     <div class="section-header">
       <h2 class="section-title">第二层：结构层（中变量 · 2–6 个月 · 严禁打分体检表）</h2>
       <span class="section-tag">
         覆盖率：<strong class="num">{{ valid_count }} / 6</strong>
         （偏低 {{ l2_counts.low }} / 中性 {{ l2_counts.neutral }} / 偏高 {{ l2_counts.high }}） ·
         横截面跨度：
-        {% if span_days is not none %}
-          <strong class="num" style="color:{{ 'var(--red)' if span_days >= 30 else 'var(--green)' }};">{{ span_days }} 天</strong>（{{ span_range_txt }}）
+        {% if l2_span_meta.total_days is not none %}
+          {% if l2_span_meta.is_quarterly_lag_only %}
+            高频5项 <strong class="num" style="color:{{ 'var(--amber)' if l2_span_meta.hf_level == 'warn' else 'var(--green)' }};">{{ l2_span_meta.hf_days }} 天</strong>（{{ l2_span_meta.hf_range }}） /
+            含锚三季报 <strong class="num" style="color:var(--ink-secondary);">{{ l2_span_meta.total_days }} 天</strong>（制度性季频滞后）
+          {% elif l2_span_meta.has_abnormal_gap %}
+            <strong class="num" style="color:var(--red);">{{ l2_span_meta.total_days }} 天（异常错配）</strong>（{{ l2_span_meta.total_range }}{% if l2_span_meta.hf_days is not none %} · 高频5项 {{ l2_span_meta.hf_days }} 天{% endif %}）
+          {% else %}
+            <strong class="num" style="color:{{ 'var(--amber)' if l2_span_meta.hf_level == 'warn' else 'var(--green)' }};">{{ l2_span_meta.total_days }} 天</strong>（{{ l2_span_meta.total_range }}）
+          {% endif %}
         {% else %}
           <strong class="num">N/A</strong>
         {% endif %} ·
@@ -469,10 +848,19 @@
         </tbody>
       </table>
 
-      <!-- 锚二：股债利差 ERP 轨道与双因子拆解图 -->
-      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+      <!-- 锚一：全市场大中小盘估值分位劈叉对比标尺 -->
+      <div class="sub-block">
         <div class="card-head">
-          <h3 class="card-title">【锚二】股债利差 ERP（1/全A加权PE − 中债10Y）滚动 ±2σ 轨道与双因子拆解</h3>
+          <h3 class="card-title">【锚一】大盘加权 vs 全 A 等权/中位 PE &amp; 总市值/GDP 估值劈叉标尺（5Y / 10Y 分位）</h3>
+          <span class="badge badge-dim">修正大权重失真 · 并排暴露窗口差异</span>
+        </div>
+        {{ val_dispersion_svg | safe }}
+      </div>
+
+      <!-- 锚二：股债利差 ERP 轨道与双因子拆解图 -->
+      <div class="sub-block">
+        <div class="card-head">
+          <h3 class="card-title">【锚二】股债利差 ERP（1/全A加权PE − 中债10Y）滚动 ±2σ 轨道与分子/分母双因子拆解</h3>
           {% if erp_latest %}
           <span class="badge {{ 'badge-neutral' if erp_latest.dominant_driver == 'bond_yield' else 'badge-ok' }}">
             最新 ERP {{ erp_latest.erp_pct }} ({{ erp_latest.zscore }}) · 盈利 {{ erp_latest.ey_contrib }} + 利率 {{ erp_latest.bond_contrib }}
@@ -482,6 +870,50 @@
           {% endif %}
         </div>
         {{ erp_svg | safe }}
+        <div style="margin-top:10px;">
+          {{ erp_drivers_svg | safe }}
+        </div>
+      </div>
+
+      <!-- 锚三：国家队季报同标的持股趋势 -->
+      <div class="sub-block">
+        <div class="card-head">
+          <h3 class="card-title">【锚三】国家队（中央汇金 + 中证金融）连续多季同标的持股数量变动趋势</h3>
+          {% if nt_latest %}
+          <span class="badge badge-na">最新报告期 {{ nt_latest.report_period }} · 合计 {{ nt_latest.total_shares_yi }} · 严禁按市值判增减</span>
+          {% else %}
+          <span class="badge badge-na">暂无国家队季报数据</span>
+          {% endif %}
+        </div>
+        {{ nt_svg | safe }}
+      </div>
+
+      <!-- 验证二：19 只宽基 ETF 清洗份额速率与 7 大家族资金流向拆解 -->
+      <div class="sub-block">
+        <div class="card-head">
+          <h3 class="card-title">【验证二】19 只宽基 ETF 清洗份额变化速率轨道 &amp; 7 大宽基家族资金流向拆解</h3>
+          {% if etf_latest %}
+          <span class="badge badge-ok">{{ etf_latest.smooth_window }}D · ±{{ "%g"|format(etf_latest.band_sigma) }}σ · {{ etf_latest.cal_version }} · 仅看清洗份额绝不看成交量</span>
+          {% else %}
+          <span class="badge badge-na">暂无 ETF 清洗份额数据</span>
+          {% endif %}
+        </div>
+        <div class="grid-2">
+          <div>{{ etf_flow_svg | safe }}</div>
+          <div>{{ etf_family_svg | safe }}</div>
+        </div>
+      </div>
+
+      <!-- 验证三：恒生指数 & 恒生科技中期趋势双联图 -->
+      <div class="sub-block">
+        <div class="card-head">
+          <h3 class="card-title">【验证三】恒生指数 &amp; 恒生科技中期趋势结构（MA60 / MA120 / 60D前高低）</h3>
+          <span class="badge badge-dim">只看香港 · 外部风险偏好验证器非因果</span>
+        </div>
+        <div class="grid-2">
+          <div>{{ hsi_svg | safe }}</div>
+          <div>{{ hstech_svg | safe }}</div>
+        </div>
       </div>
 
       <!-- IF 年化基差率详情与走势 -->
@@ -528,8 +960,8 @@
         {{ if_basis_svg | safe }}
       </div>
 
-      <!-- 底部固定四句话标准审计区块 -->
-      <div class="audit-box">
+      <!-- 底部固定四句话标准审计区块 + 临界距离雷达 -->
+      <div id="sec-audit" class="audit-box">
         <div class="card-head" style="margin-bottom:6px;">
           <h4 style="margin:0;">四句话标准审计记录区块（{{ audit_display.record_id }}）</h4>
           {% if audit_display.is_committed %}
@@ -564,13 +996,51 @@
         </details>
         {% endif %}
       </div>
+
+      <!-- L2 审计临界距离雷达（Trigger Proximity，严禁打分） -->
+      {% if l2_proximity and l2_proximity.rows %}
+      <div class="prox-box">
+        <div class="card-head" style="margin-bottom:6px;">
+          <h4 style="margin:0;font-size:13.5px;">L2 审计临界距离雷达（Trigger Proximity · 预判最先翻牌观察项）</h4>
+          <span class="badge badge-dim">客观物理阈值距离 · 严禁加权打分</span>
+        </div>
+        <p style="margin:0 0 10px;font-size:12.5px;color:var(--ink-secondary);">{{ l2_proximity.headline }}</p>
+        <table style="font-size:12px;">
+          <thead>
+            <tr>
+              <th style="width:16%;">观察项</th>
+              <th style="width:9%;">当前评级</th>
+              <th style="width:22%;">当前核心读数</th>
+              <th style="width:20%;">翻牌门槛定义</th>
+              <th>距最近翻牌阈值距离</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for pr in l2_proximity.rows %}
+            <tr class="{{ 'prox-near' if pr.closeness == 'near' else '' }}">
+              <td><strong>【{{ pr.role }}】</strong>{{ pr.name }}</td>
+              <td>
+                <span class="badge {{ 'badge-high' if pr.rating == '偏高' else 'badge-low' if pr.rating == '偏低' else 'badge-neutral' }}">{{ pr.rating }}</span>
+              </td>
+              <td class="num">{{ pr.current }}</td>
+              <td class="num" style="color:var(--ink-secondary);">{{ pr.threshold }}</td>
+              <td>
+                {% if pr.closeness == 'near' %}<span class="badge badge-neutral" style="margin-right:4px;">临近边缘</span>{% endif %}
+                {{ pr.distance }}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
     </div>
   </section>
 
-  <!-- 第三层：波动层（Phase 1 全量就绪） -->
-  <section class="section">
+  <!-- 第三层：波动层（全市场微观结构与衍生品） -->
+  <section id="sec-l3" class="section">
     <div class="section-header">
-      <h2 class="section-title">第三层：波动层（快变量 · 数日至两周 · Phase 1 全量就绪）</h2>
+      <h2 class="section-title">第三层：波动层（快变量 · 数日至两周 · 全市场微观结构与衍生品）</h2>
       <div class="tab-group" role="tablist" aria-label="L3 全市场口径切换">
         <button class="tab-btn active" data-univ="sh_sz" onclick="switchUniv('sh_sz')">沪深 10 年可比 (sh_sz)</button>
         <button class="tab-btn" data-univ="all_a" onclick="switchUniv('all_a')">全 A 含北交所 (all_a)</button>
@@ -594,12 +1064,12 @@
             <div class="kpi-sub">有效 {{ panel.latest.n_total }} 家（涨 {{ panel.latest.n_up }} / 跌 {{ panel.latest.n_down }} / 平 {{ panel.latest.n_flat }}）</div>
           </div>
           <div class="kpi-box">
-            <div class="kpi-label">广度 (Breadth)</div>
+            <div class="kpi-label">广度 (Breadth) · Δ1D {{ panel.latest.breadth_d1_pp }}</div>
             <div class="kpi-val num">{{ panel.latest.breadth_pct }}</div>
-            <div class="kpi-sub">&gt;80% 普涨 · &lt;20% 普跌</div>
+            <div class="kpi-sub"><span style="color:var(--red);">&gt;80% 普涨高热</span> · <span style="color:var(--blue);">&lt;20% 普跌冰点</span></div>
           </div>
           <div class="kpi-box">
-            <div class="kpi-label">额价差 (Spread)</div>
+            <div class="kpi-label">额价差 (Spread) · Δ1D {{ panel.latest.spread_d1_pp }}</div>
             <div class="kpi-val num" style="color: {{ 'var(--red)' if panel.latest.spread_positive else 'var(--blue)' }};">{{ panel.latest.spread_pp }}</div>
             <div class="kpi-sub">大正数=大票吸金/假红 · 负=小票偏强</div>
           </div>
@@ -622,7 +1092,7 @@
         {% if panel.latest %}
         <div class="kpi-row">
           <div class="kpi-box">
-            <div class="kpi-label">当日成交额（{{ panel.label }}）</div>
+            <div class="kpi-label">当日成交额（{{ panel.label }}）· Δ1D {{ panel.latest.amount_d1_pct }}</div>
             <div class="kpi-val num">{{ "%.1f"|format(panel.latest.total_amount_yi) }} 亿</div>
             <div class="kpi-sub">不可跨年直接比绝对额，应看滚动量比</div>
           </div>
@@ -654,9 +1124,9 @@
       </div>
       <div class="grid-3">
         {% for p in pcr_cards %}
-        <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:#fcfbf9;">
-          <div class="card-head" style="margin-bottom:8px;">
-            <strong style="font-size:13px;">{{ p.title }}</strong>
+        <div class="pcr-card">
+          <div class="pcr-card-head">
+            <strong style="font-size:13px;line-height:1.35;">{{ p.title }}</strong>
             {% if p.latest and p.latest.is_expiry_week %}
               <span class="badge badge-neutral">交割周</span>
             {% endif %}
@@ -677,17 +1147,130 @@
             <span class="num" style="font-weight:600;color:{{ 'var(--green)' if p.latest.coverage_ok else 'var(--red)' }};">{{ p.latest.contracts_txt }} ({{ p.latest.coverage_pct }})</span>
           </div>
           {% endif %}
-          {{ p.svg | safe }}
+          <div class="pcr-chart-wrap">{{ p.svg | safe }}</div>
         </div>
         {% endfor %}
       </div>
     </div>
   </section>
 
-  <!-- 折叠研究面板：L89 额价差十年分布与极端切片 -->
-  <section class="section">
+  <!-- 折叠研究面板 1：Slice 3.2 十年多层级实证基线 & ETF 标定成效（零前视偏差） -->
+  <section id="sec-research" class="section">
     <details class="research-panel">
-      <summary>附：L89 额价差假说与 TRIN 共线性十年实证研究面板（2016–2026，点击展开）</summary>
+      <summary>附一：2016–2026 十年多层级实证基线与尾部回撤参照（{% if research_baselines.current_match_note %}{{ research_baselines.current_match_note }}{% else %}点击展开{% endif %}）</summary>
+      <div style="margin-top:14px;">
+        {% if research_baselines.has_backtest %}
+        <p style="margin:0 0 10px;font-size:12px;color:var(--ink-secondary);">
+          基准标的：沪深 300 (000300.SH)，严格 Point-in-Time 零前视偏差（锚一按 GDP published_at、锚三按法定 disclosure_deadline 对齐）。高亮行为与当前市场状态最接近的统计对照，<strong>仅作历史赔率与回撤边界参照，严禁作买卖指令</strong>。
+        </p>
+        <h4 style="margin:0 0 8px;font-size:13px;">L1 环境 × L2 结构 前瞻 60D / 120D 收益与最大回撤分布</h4>
+        <table style="font-size:12px;margin-bottom:14px;">
+          <thead>
+            <tr>
+              <th>观察组合</th>
+              <th class="num-col">触发日/波段</th>
+              <th class="num-col">60D均收益(中位)</th>
+              <th class="num-col">60D胜率</th>
+              <th class="num-col">60D均MDD(最坏)</th>
+              <th class="num-col">120D均收益</th>
+              <th class="num-col">120D胜率</th>
+              <th class="num-col">120D最坏MDD</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in research_baselines.l1_l2_rows %}
+            <tr class="{{ 'row-match' if r.is_match else '' }}">
+              <td>
+                {% if r.is_match %}<span class="badge badge-low" style="margin-right:4px;">当前参照</span>{% endif %}
+                {{ r.label }}
+              </td>
+              <td class="num num-col">{{ r.days_ep }}</td>
+              <td class="num num-col">{{ r.h1_mean }} ({{ r.h1_median }})</td>
+              <td class="num num-col">{{ r.h1_win }}</td>
+              <td class="num num-col">{{ r.h1_mdd }} ({{ r.h1_worst_mdd }})</td>
+              <td class="num num-col">{{ r.h2_mean }}</td>
+              <td class="num num-col">{{ r.h2_win }}</td>
+              <td class="num num-col">{{ r.h2_worst_mdd }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        {% if research_baselines.l3_rows %}
+        <h4 style="margin:0 0 8px;font-size:13px;">L3 极端假红 5D / 10D 短期收益与 L1 相位拆解</h4>
+        <table style="font-size:12px;margin-bottom:14px;">
+          <thead>
+            <tr>
+              <th>L3 极端假红切片</th>
+              <th class="num-col">触发日/波段</th>
+              <th class="num-col">5D均收益(中位)</th>
+              <th class="num-col">5D胜率</th>
+              <th class="num-col">5D均MDD(最坏)</th>
+              <th class="num-col">10D均收益</th>
+              <th class="num-col">10D胜率</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in research_baselines.l3_rows %}
+            <tr class="{{ 'row-match' if r.is_match else '' }}">
+              <td>
+                {% if r.is_match %}<span class="badge badge-high" style="margin-right:4px;">当日命中</span>{% endif %}
+                {{ r.label }}
+              </td>
+              <td class="num num-col">{{ r.days_ep }}</td>
+              <td class="num num-col">{{ r.h1_mean }} ({{ r.h1_median }})</td>
+              <td class="num num-col">{{ r.h1_win }}</td>
+              <td class="num num-col">{{ r.h1_mdd }} ({{ r.h1_worst_mdd }})</td>
+              <td class="num num-col">{{ r.h2_mean }}</td>
+              <td class="num num-col">{{ r.h2_win }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+
+        {% if research_baselines.etf_cal_rows %}
+        <h4 style="margin:0 0 8px;font-size:13px;">19 只宽基 ETF 池清洗前后逆向利差实证（2021–2026，Slice 3.1）</h4>
+        <table style="font-size:12px;">
+          <thead>
+            <tr>
+              <th>清洗口径</th>
+              <th>标定参数</th>
+              <th class="num-col">上轨流入(天/波段)</th>
+              <th class="num-col">上轨60D收益(胜率)</th>
+              <th class="num-col">下轨流出(天/波段)</th>
+              <th class="num-col">下轨60D收益</th>
+              <th class="num-col">60D逆向利差</th>
+              <th class="num-col">120D逆向利差</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for er in research_baselines.etf_cal_rows %}
+            <tr class="{{ 'row-match' if er.is_cleaned else '' }}">
+              <td><strong>{{ er.mode_label }}</strong></td>
+              <td class="num">{{ er.params }}</td>
+              <td class="num num-col">{{ er.upper_ep }}</td>
+              <td class="num num-col">{{ er.upper_60d }}</td>
+              <td class="num num-col">{{ er.lower_ep }}</td>
+              <td class="num num-col">{{ er.lower_60d }}</td>
+              <td class="num num-col"><strong>{{ er.spread_60d }}</strong></td>
+              <td class="num num-col"><strong>{{ er.spread_120d }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+        {% else %}
+        <p style="margin:0;font-size:12.5px;color:var(--ink-muted);">暂无回测实证汇总文件，运行 <code>bruce backtest --strategy all --start 2016-01-01</code> 与 <code>bruce calibrate-etf --start 2021-01-01</code> 后自动点亮。</p>
+        {% endif %}
+      </div>
+    </details>
+  </section>
+
+  <!-- 折叠研究面板 2：L89 额价差十年分布与极端切片 -->
+  <section id="sec-l89" class="section">
+    <details class="research-panel">
+      <summary>附二：L89 额价差假说与 TRIN 共线性十年实证研究面板（2016–2026，点击展开）</summary>
       <div style="margin-top:14px;">
         {% if l89.stats %}
         <div class="kpi-row">
