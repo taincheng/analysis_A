@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -200,3 +202,60 @@ class BruceDB:
             """,
             [now_local, status, int(rows_affected), as_of_date, safe_err, run_id],
         )
+
+
+def publish_serving_snapshot(
+    source_db: Path | str,
+    target_db: Path | str,
+    *,
+    checkpoint: bool = True,
+) -> Path:
+    """将业务分析库原子复制为只读展示副本（bruce_serve.duckdb），彻底隔离 Web 读与定时同步写锁。
+
+    - 若目标路径与源路径相同则直接返回；
+    - 先落临时文件 + fsync，再通过 `os.replace` 原子切换 inode，保证在线查询不中断。
+    """
+    src = Path(source_db).expanduser().resolve()
+    dst = Path(target_db).expanduser().resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"源分析库不存在，无法发布展示副本: {src}")
+    if src == dst:
+        return dst
+
+    if checkpoint:
+        wal_path = Path(f"{src}.wal")
+        if wal_path.exists():
+            conn = None
+            try:
+                conn = duckdb.connect(str(src), read_only=False)
+                conn.execute("CHECKPOINT")
+            except Exception:
+                # 若当前有活跃只读连接或不可写环境，跳过显式 CHECKPOINT 仍继续复制主库文件
+                pass
+            finally:
+                if conn is not None:
+                    conn.close()
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst.parent / f".{dst.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    try:
+        shutil.copy2(src, tmp_path)
+        with tmp_path.open("rb") as fh:
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, dst)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return dst
+
+
+def resolve_serving_db_path(config: AppConfig | None = None) -> Path:
+    """优先返回只读展示副本路径；若尚未发布则安全回退到主分析库路径。"""
+    cfg = config or load_config()
+    if cfg.serve_duckdb_path.exists():
+        return cfg.serve_duckdb_path
+    return cfg.bruce_duckdb_path

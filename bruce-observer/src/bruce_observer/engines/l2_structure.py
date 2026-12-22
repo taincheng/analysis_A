@@ -840,11 +840,12 @@ def evaluate_national_team_series(
         total_qoq_pct: float | None = None
         common_4q_pct: float | None = None
         cov_drop = False
+        trailing_peak_cnt = 0
 
         if idx > 0:
             prev_map = pos_maps[idx - 1]
             prev_total = sum(prev_map.values())
-            prev_cnt = len(prev_map)
+            trailing_peak_cnt = max(len(pos_maps[j]) for j in range(max(0, idx - 4), idx))
             if prev_total > 0:
                 total_qoq_pct = (total_shares / float(prev_total) - 1.0) * 100.0
             common_keys = set(pos_map.keys()) & set(prev_map.keys())
@@ -854,7 +855,8 @@ def evaluate_national_team_series(
                 curr_common = sum(pos_map[k] for k in common_keys)
                 if prev_common > 0:
                     common_qoq_pct = (curr_common / float(prev_common) - 1.0) * 100.0
-            if prev_cnt > 0 and total_cnt < prev_cnt * coverage_drop_ratio:
+            # 按近 4 季覆盖条数峰值检验覆盖断层，避免连续两季低位（如 261->43->43）时次季误解除告警
+            if trailing_peak_cnt > 0 and total_cnt < trailing_peak_cnt * coverage_drop_ratio:
                 cov_drop = True
 
         if idx >= 4:
@@ -866,9 +868,18 @@ def evaluate_national_team_series(
                 if old_sum > 0:
                     common_4q_pct = (curr_sum / float(old_sum) - 1.0) * 100.0
 
+        # 大样本基线发生腰斩级覆盖断层（如 261 -> 43）时，同标的交集仅余核心控股仓、存在严重幸存者偏差，
+        # 按 Fail-Closed 降级为 N/A（不凭家数误判偏高，也严禁在样本塌缩时输出误导性“中性平稳”有效票）
+        severe_baseline_collapse = bool(
+            cov_drop and trailing_peak_cnt >= 20 and total_cnt < trailing_peak_cnt * 0.50
+        )
+
         # 主判据：同标的交集持股数量环比（严禁使用市值或家数）
         eff_qoq = common_qoq_pct
-        if eff_qoq is not None:
+        if severe_baseline_collapse:
+            inc_streak = 0
+            dec_streak = 0
+        elif eff_qoq is not None:
             if eff_qoq >= change_threshold_pct:
                 inc_streak += 1
                 dec_streak = 0
@@ -882,6 +893,13 @@ def evaluate_national_team_series(
         if idx == 0 or eff_qoq is None:
             rating = "N/A"
             trend_txt = "首期季报缺乏环比基准"
+        elif severe_baseline_collapse:
+            rating = "N/A"
+            drop_pct = (1.0 - total_cnt / float(trailing_peak_cnt)) * 100.0
+            trend_txt = (
+                f"前十大披露条数较近4季峰值({trailing_peak_cnt}条)骤降至{total_cnt}条(降幅{drop_pct:.1f}%)，"
+                f"同标的交集存在严重幸存者偏差，按 Fail-Closed 降级为 N/A（暂不计入有效投票）"
+            )
         elif inc_streak >= min_consecutive_quarters or (
             common_4q_pct is not None and common_4q_pct >= 3.0 and eff_qoq >= 0.0
         ):
@@ -897,7 +915,7 @@ def evaluate_national_team_series(
             trend_txt = "同标的持股数量总体平稳（无连续多季单向调仓）"
 
         warn_txt = (
-            f"；注意:当期前十大披露条数({total_cnt})较上季骤降，存在挤出前十大/源表截口差异，已按{common_cnt}只同标的交集校验"
+            f"；注意:当期前十大披露条数({total_cnt})较近4季峰值({trailing_peak_cnt})骤降，存在大规模退出前十大/样本断层，已按{common_cnt}只同标的交集校验"
             if cov_drop
             else ""
         )

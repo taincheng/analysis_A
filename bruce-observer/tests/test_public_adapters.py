@@ -21,6 +21,8 @@ from bruce_observer.adapters.structure_public import (
     aggregate_national_team_records,
     compute_gdp_ttm_from_cumulative,
     compute_harmonic_cap_weighted_pe,
+    fetch_full_a_pe_cap_and_mktcap,
+    fetch_hs300_pe_ttm,
     statutory_disclosure_deadline,
 )
 from bruce_observer.config import load_config
@@ -223,3 +225,55 @@ def test_pbc_omo_bulletin_parser_and_net_injection_rollover() -> None:
     assert date(2026, 12, 11) not in by_dt  # 处于预热窗口被 Fail-Closed 剔除
     assert by_dt[date(2026, 12, 14)] == pytest.approx(630.0)
     assert by_dt[date(2026, 12, 15)] == pytest.approx(-1375.0)
+
+
+def test_pe_fetchers_preserve_single_methodology_without_csi_overwrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pandas as pd
+    import bruce_observer.adapters.structure_public as sp
+
+    # 1. hs300_pe_ttm：乐咕乐股成功时绝不被中证静态市盈率1覆盖
+    lg_df = pd.DataFrame(
+        [
+            {"日期": "2026-10-30", "滚动市盈率": 12.17},
+            {"日期": "2026-11-30", "滚动市盈率": 12.91},
+            {"日期": "2026-12-21", "滚动市盈率": 12.69},
+        ]
+    )
+    csi_called = {"n": 0}
+
+    def _fake_csi(*args, **kwargs):
+        csi_called["n"] += 1
+        return pd.DataFrame([{"日期": "2026-11-30", "市盈率1": 14.07}, {"日期": "2026-12-18", "市盈率1": 14.07}])
+
+    monkeypatch.setattr(sp.ak, "stock_index_pe_lg", lambda symbol="沪深300": lg_df)
+    monkeypatch.setattr(sp.ak, "index_value_csindex", _fake_csi)
+
+    hs_rows = fetch_hs300_pe_ttm()
+    assert csi_called["n"] == 0
+    assert [(r.obs_date, r.value) for r in hs_rows] == [
+        (date(2026, 10, 30), pytest.approx(12.17)),
+        (date(2026, 11, 30), pytest.approx(12.91)),
+        (date(2026, 12, 21), pytest.approx(12.69)),
+    ]
+    assert all(r.source.startswith("乐咕乐股") for r in hs_rows)
+
+    # 2. full_a_pe_cap：历史月报 + 最新上深日频总市值同口径调和加权，绝不混入中证000985市盈率1
+    mc_df = pd.DataFrame([{"数据日期": "2026年11月份", "市价总值-上海": 600.0, "市价总值-深圳": 400.0}])
+    sse_df = pd.DataFrame([{"项目": "总市值", "股票": 620.0}, {"项目": "报告时间", "股票": "2026-12-21"}])
+    szse_df = pd.DataFrame([{"证券类别": "股票", "总市值": 380.0e8}])
+    sh_pe_df = pd.DataFrame([{"日期": "2026-11-30", "平均市盈率": 15.0}, {"日期": "2026-12-18", "平均市盈率": 15.5}])
+    sz_pe_df = pd.DataFrame([{"日期": "2026-11-30", "平均市盈率": 20.0}, {"日期": "2026-12-21", "平均市盈率": 25.0}])
+
+    monkeypatch.setattr(sp.ak, "macro_china_stock_market_cap", lambda: mc_df)
+    monkeypatch.setattr(sp.ak, "stock_summary_sse", lambda: sse_df)
+    monkeypatch.setattr(sp.ak, "stock_summary_szse", lambda date="": szse_df)
+    monkeypatch.setattr(sp.ak, "stock_market_pe_lg", lambda symbol="上证": sh_pe_df if symbol == "上证" else sz_pe_df)
+
+    res_mc = fetch_full_a_pe_cap_and_mktcap()
+    assert csi_called["n"] == 0
+    pe_by_dt = {r.obs_date: r for r in res_mc["full_a_pe_cap"]}
+    assert date(2026, 11, 30) in pe_by_dt
+    assert date(2026, 12, 21) in pe_by_dt
+    assert pe_by_dt[date(2026, 11, 30)].value == pytest.approx(compute_harmonic_cap_weighted_pe(600.0, 15.0, 400.0, 20.0))
+    assert pe_by_dt[date(2026, 12, 21)].value == pytest.approx(compute_harmonic_cap_weighted_pe(620.0, 15.5, 380.0, 25.0))
+    assert all(r.source.startswith("上深官方PE") for r in res_mc["full_a_pe_cap"])

@@ -61,8 +61,9 @@ cd /Volumes/External/code/analysis_A/bruce-observer
 .venv/bin/bruce calibrate-etf --start 2021-01-01 --apply
 .venv/bin/bruce backtest --strategy all --start 2016-01-01
 
-# 7. 生成完整三层单文件离线 HTML 看板（零外部 CDN、零密钥泄露）
-.venv/bin/bruce report --open
+# 7. 发布只读展示库副本并启动 FastAPI + React/ECharts Web 看板
+.venv/bin/bruce publish-web
+.venv/bin/bruce serve --host 127.0.0.1 --port 8000
 
 # 8. 系统可观测性健康检查、分级管线执行与非侵入 launchd 模板导出
 .venv/bin/bruce health

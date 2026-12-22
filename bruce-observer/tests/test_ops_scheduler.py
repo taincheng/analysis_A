@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import plistlib
+import subprocess
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -80,6 +81,30 @@ def test_tiered_pipeline_dry_run_weekend_guard_and_log_sanitization(tmp_path: Pa
     assert len(lines) == 4
     assert [r["tier"] for r in lines] == ["daily", "daily", "weekly", "biweekly"]
     assert not contains_secret_leak(jsonl_file.read_text(encoding="utf-8"))
+
+
+def test_tier_steps_align_with_daily_sla_and_explicit_publish_web() -> None:
+    daily_steps = get_tier_steps("daily")
+    assert any("l2_daily" in " ".join(s.args) for s in daily_steps)
+    for tier in VALID_TIERS:
+        steps = get_tier_steps(tier)
+        assert all(s.name != "build_report" and s.args != ("report",) for s in steps)
+        assert steps[-1].name == "publish_web"
+        assert steps[-1].args == ("publish-web",)
+
+
+def test_docker_scheduler_entrypoint_cron_syntax_and_no_duplicate_crontab() -> None:
+    script = PROJECT_ROOT / "deploy" / "scheduler_entrypoint.sh"
+    assert script.exists()
+    content = script.read_text(encoding="utf-8")
+    assert "/etc/cron.d/bruce-observer" in content
+    # 严禁对 6 字段的 /etc/cron.d 文件再执行 crontab（会造成重复触发并把 root 当成命令报错）
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            assert not stripped.startswith("crontab "), f"不应执行 crontab 安装 /etc/cron.d 文件: {stripped}"
+    res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
 
 
 def test_collect_system_health_on_live_db_and_empty_db(tmp_path: Path) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import tomllib
 from dataclasses import dataclass, field
@@ -177,6 +178,16 @@ class OptionsSettings:
 
 
 @dataclass(frozen=True)
+class WebSettings:
+    host: str = "127.0.0.1"
+    port: int = 8000
+    session_ttl_hours: int = 168
+    cookie_secure: bool = False
+    allow_manual_sync: bool = True
+    static_dir: Path = Path("web/dist")
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Bruce Observer 运行时配置对象（绝不泄露任何密钥）。"""
 
@@ -191,6 +202,7 @@ class AppConfig:
     credentials_env_path: Path
     node24_bin_dir: Path
     hithink_cli_bin: Path
+    serve_duckdb_path: Path = Path("data/bruce_serve.duckdb")
     policy_anchors_path: Path = Path("config/policy_rate_anchors.yaml")
     etf_pool_path: Path = Path("config/etf_pool_19.yaml")
     timezone: str = "Asia/Shanghai"
@@ -200,6 +212,7 @@ class AppConfig:
     l3: L3Settings = field(default_factory=L3Settings)
     futures: FuturesSettings = field(default_factory=FuturesSettings)
     options: OptionsSettings = field(default_factory=OptionsSettings)
+    web: WebSettings = field(default_factory=WebSettings)
     _api_key_cache: SecretStr | None = field(default=None, repr=False, compare=False)
 
     def check_credentials_file(self) -> CredentialsStatus:
@@ -260,6 +273,24 @@ class AppConfig:
             f"未找到同花顺 API Key：请检查 {self.credentials_env_path} 或环境变量 HITHINK_FINANCE_API_KEY"
         )
 
+    def load_web_password(self) -> SecretStr | None:
+        """读取 Web 看板访问口令（未设置表示本地开发免登录模式）。"""
+        raw = os.environ.get("BRUCE_WEB_PASSWORD", "").strip()
+        return SecretStr(raw) if raw else None
+
+    def load_web_session_secret(self) -> SecretStr:
+        """读取或派生会话签名密钥（严禁打印或写入日志）。"""
+        raw = os.environ.get("BRUCE_WEB_SESSION_SECRET", "").strip()
+        if raw:
+            return SecretStr(raw)
+        pwd = self.load_web_password()
+        if pwd is not None:
+            import hashlib
+
+            derived = hashlib.sha256(f"bruce-observer-session::{pwd.get_secret_value()}".encode("utf-8")).hexdigest()
+            return SecretStr(derived)
+        return SecretStr("bruce-local-dev-ephemeral-session-key")
+
     def __repr__(self) -> str:
         return (
             f"AppConfig(project_root={self.project_root}, "
@@ -311,6 +342,7 @@ def load_config(
     l3_raw = raw.get("l3", {})
     fut_raw = raw.get("futures", {})
     opt_raw = raw.get("options", {})
+    web_raw = raw.get("web", {})
     tz_raw = raw.get("timezone", {})
 
     market_db_str = os.environ.get(
@@ -321,6 +353,9 @@ def load_config(
         ),
     )
     bruce_db_str = os.environ.get("BRUCE_DUCKDB", paths.get("bruce_duckdb", "data/bruce.duckdb"))
+    serve_db_str = os.environ.get("BRUCE_SERVE_DUCKDB", paths.get("serve_duckdb", "data/bruce_serve.duckdb"))
+    cache_dir_str = os.environ.get("BRUCE_CACHE_DIR", paths.get("cache_dir", "data/cache"))
+    output_dir_str = os.environ.get("BRUCE_OUTPUT_DIR", paths.get("output_dir", "output"))
     creds_str = os.environ.get(
         "BRUCE_CREDENTIALS_ENV",
         paths.get(
@@ -329,27 +364,60 @@ def load_config(
         ),
     )
 
+    node_bin_raw = os.environ.get(
+        "BRUCE_NODE_BIN_DIR",
+        paths.get("node24_bin_dir", "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin"),
+    )
+    cli_bin_raw = os.environ.get(
+        "BRUCE_HITHINK_CLI_BIN",
+        paths.get(
+            "hithink_cli_bin",
+            "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin/hithink-finance",
+        ),
+    )
+    cli_bin_path = _resolve_path(cli_bin_raw, root)
+    node_bin_path = _resolve_path(node_bin_raw, root)
+    if not cli_bin_path.exists():
+        found_cli = shutil.which("hithink-finance")
+        if found_cli:
+            cli_bin_path = Path(found_cli).resolve()
+            if not node_bin_path.exists():
+                node_bin_path = cli_bin_path.parent
+    if not node_bin_path.exists():
+        found_node = shutil.which("node")
+        if found_node:
+            node_bin_path = Path(found_node).resolve().parent
+
+    web_host = os.environ.get("BRUCE_WEB_HOST", str(web_raw.get("host", "127.0.0.1")))
+    web_port = int(os.environ.get("BRUCE_WEB_PORT", str(web_raw.get("port", 8000))))
+    web_ttl = int(os.environ.get("BRUCE_WEB_SESSION_TTL_HOURS", str(web_raw.get("session_ttl_hours", 168))))
+    web_secure_env = os.environ.get("BRUCE_WEB_COOKIE_SECURE")
+    web_cookie_secure = (
+        web_secure_env.strip().lower() in ("1", "true", "yes", "on")
+        if web_secure_env is not None
+        else bool(web_raw.get("cookie_secure", False))
+    )
+    web_sync_env = os.environ.get("BRUCE_WEB_ALLOW_SYNC")
+    web_allow_sync = (
+        web_sync_env.strip().lower() in ("1", "true", "yes", "on")
+        if web_sync_env is not None
+        else bool(web_raw.get("allow_manual_sync", True))
+    )
+    web_static_str = os.environ.get("BRUCE_WEB_STATIC_DIR", str(web_raw.get("static_dir", "web/dist")))
+
     return AppConfig(
         project_root=root,
         settings_path=cfg_path,
         market_duckdb_path=_resolve_path(market_db_str, root),
         bruce_duckdb_path=_resolve_path(bruce_db_str, root),
-        cache_dir=_resolve_path(paths.get("cache_dir", "data/cache"), root),
-        output_dir=_resolve_path(paths.get("output_dir", "output"), root),
+        serve_duckdb_path=_resolve_path(serve_db_str, root),
+        cache_dir=_resolve_path(cache_dir_str, root),
+        output_dir=_resolve_path(output_dir_str, root),
         migrations_dir=_resolve_path(paths.get("migrations_dir", "sql/migrations"), root),
         queries_dir=_resolve_path(paths.get("queries_dir", "sql/queries"), root),
         credentials_env_path=_resolve_path(creds_str, root),
-        node24_bin_dir=_resolve_path(
-            paths.get("node24_bin_dir", "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin"),
-            root,
-        ),
-        hithink_cli_bin=_resolve_path(
-            paths.get(
-                "hithink_cli_bin",
-                "/Users/zhangtc/.nvm/versions/node/v24.22.2/bin/hithink-finance",
-            ),
-            root,
-        ),
+        node24_bin_dir=node_bin_path,
+        hithink_cli_bin=cli_bin_path,
         policy_anchors_path=_resolve_path(
             paths.get("policy_anchors", "config/policy_rate_anchors.yaml"),
             root,
@@ -415,5 +483,13 @@ def load_config(
             target_varieties=tuple(str(v) for v in opt_raw.get("target_varieties", ["IO", "510300O", "510500O"])),
             coverage_warn_threshold=float(opt_raw.get("coverage_warn_threshold", 0.95)),
             expiry_week_days=int(opt_raw.get("expiry_week_days", 5)),
+        ),
+        web=WebSettings(
+            host=web_host,
+            port=web_port,
+            session_ttl_hours=web_ttl,
+            cookie_secure=web_cookie_secure,
+            allow_manual_sync=web_allow_sync,
+            static_dir=_resolve_path(web_static_str, root),
         ),
     )

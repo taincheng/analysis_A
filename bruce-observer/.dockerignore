@@ -1,0 +1,19 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.git/
+.DS_Store
+
+# 运行时数据与凭据绝不打入镜像
+data/
+output/
+.env
+.env.*
+*credentials*
+
+# 前端本地依赖与旧产物（镜像内重新构建）
+web/node_modules/
+web/dist/

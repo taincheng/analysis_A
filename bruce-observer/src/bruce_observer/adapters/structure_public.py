@@ -2,9 +2,9 @@
 
 架构契约与避坑原则：
 1. 估值与总市值/GDP：
-   - `hs300_pe_ttm`：乐咕乐股 `stock_index_pe_lg('沪深300')` + 中证官网 `index_value_csindex('000300')`
+   - `hs300_pe_ttm`：统一采用乐咕乐股 `stock_index_pe_lg('沪深300')` 滚动市盈率（TTM，单源同口径，严禁混入中证官网静态 `市盈率1` 造成口径跳变；仅在主源完全失败时兜底）
    - `full_a_pe_equal` / `full_a_pe_median`：乐咕乐股 `stock_a_ttm_lyr()`
-   - `full_a_pe_cap`：沪深官方市盈率按总市值调和加权 + 中证全指 `index_value_csindex('000985')`
+   - `full_a_pe_cap`：统一采用沪深官方市盈率按总市值调和加权（历史月报 + 最新上深交易所日频总市值同口径延伸；严禁直接覆盖中证 000985 `市盈率1` 造成跨口径断层）
    - `full_a_total_mktcap_yi`：月度 `macro_china_stock_market_cap()` + 最新日频上交所（亿元）+ 深交所（元 ÷ 1e8）
    - `cn_gdp_ttm_yi`：国家统计局季度累计 `macro_china_gdp()` 严格拆分单季后做 4 季度滚动 TTM，附 +18 天发布滞后 `published_at`
 2. 国家队持仓（`raw_national_team_holdings`）：
@@ -230,40 +230,44 @@ def aggregate_national_team_records(raw_records: list[dict[str, Any]]) -> list[t
 
 
 def fetch_hs300_pe_ttm(*, timeout_seconds: float = 25.0) -> list[MacroObsRow]:
-    """拉取沪深 300 历史滚动 PE (`hs300_pe_ttm`)：乐咕乐股长历史 + 中证指数官网近 20 日补齐。"""
+    """拉取沪深 300 历史滚动 PE (`hs300_pe_ttm`)：保持乐咕乐股 TTM 单口径一致，绝不混入中证静态市盈率1造成跳变。"""
     rows_by_date: dict[date, MacroObsRow] = {}
 
-    df_lg = call_with_timeout_and_retry(
-        lambda: ak.stock_index_pe_lg(symbol="沪深300"),
-        timeout_seconds=timeout_seconds,
-    )
-    if df_lg is not None and not df_lg.empty:
-        col = "滚动市盈率" if "滚动市盈率" in df_lg.columns else "静态市盈率"
-        for _, r in df_lg.iterrows():
-            dt = _to_date(r.get("日期"))
-            val = _to_float(r.get(col))
-            if dt is not None and val is not None and val > 0:
-                rows_by_date[dt] = MacroObsRow(
-                    "hs300_pe_ttm", dt, val, "multiple", "乐咕乐股 (stock_index_pe_lg 沪深300)"
-                )
-
-    # 补充中证指数官网最新 20 个交易日（若可用则覆盖近端确保日频最新）
     try:
-        df_csi = call_with_timeout_and_retry(
-            lambda: ak.index_value_csindex(symbol="000300"),
-            timeout_seconds=15.0,
-            max_retries=1,
+        df_lg = call_with_timeout_and_retry(
+            lambda: ak.stock_index_pe_lg(symbol="沪深300"),
+            timeout_seconds=timeout_seconds,
         )
-        if df_csi is not None and not df_csi.empty and "市盈率1" in df_csi.columns:
-            for _, r in df_csi.iterrows():
+        if df_lg is not None and not df_lg.empty:
+            col = "滚动市盈率" if "滚动市盈率" in df_lg.columns else "静态市盈率"
+            for _, r in df_lg.iterrows():
                 dt = _to_date(r.get("日期"))
-                val = _to_float(r.get("市盈率1"))
+                val = _to_float(r.get(col))
                 if dt is not None and val is not None and val > 0:
                     rows_by_date[dt] = MacroObsRow(
-                        "hs300_pe_ttm", dt, val, "multiple", "中证指数官网 (index_value_csindex 000300)"
+                        "hs300_pe_ttm", dt, val, "multiple", "乐咕乐股 (stock_index_pe_lg 沪深300)"
                     )
     except PublicSourceError:
         pass
+
+    # 仅在主源完全不可用且返回空表时，回退至中证官网兜底（绝不与乐咕乐股混频拼接）
+    if not rows_by_date:
+        try:
+            df_csi = call_with_timeout_and_retry(
+                lambda: ak.index_value_csindex(symbol="000300"),
+                timeout_seconds=15.0,
+                max_retries=1,
+            )
+            if df_csi is not None and not df_csi.empty and "市盈率1" in df_csi.columns:
+                for _, r in df_csi.iterrows():
+                    dt = _to_date(r.get("日期"))
+                    val = _to_float(r.get("市盈率1"))
+                    if dt is not None and val is not None and val > 0:
+                        rows_by_date[dt] = MacroObsRow(
+                            "hs300_pe_ttm", dt, val, "multiple", "中证指数官网兜底 (index_value_csindex 000300)"
+                        )
+        except PublicSourceError:
+            pass
 
     if not rows_by_date:
         raise PublicSourceError("沪深 300 PE 未返回有效数据")
@@ -333,6 +337,7 @@ def fetch_full_a_pe_cap_and_mktcap(
         pass
 
     # 2. 最新日频上深总市值（提取上交所 `报告时间` 并传入深交所，确保沪深 100% 同日对齐）
+    latest_daily_caps: tuple[date, float, float] | None = None
     try:
         df_sse = call_with_timeout_and_retry(lambda: ak.stock_summary_sse(), timeout_seconds=15.0)
         sse_cap = None
@@ -361,6 +366,7 @@ def fetch_full_a_pe_cap_and_mktcap(
                         # 深交所返回单位为元（~3.6e13），统一换算为亿元
                         szse_cap = raw_z / 1e8 if raw_z > 1e9 else raw_z
             if szse_cap is not None and szse_cap > 0:
+                latest_daily_caps = (sse_report_dt, sse_cap, szse_cap)
                 mkt_by_date[sse_report_dt] = MacroObsRow(
                     "full_a_total_mktcap_yi",
                     sse_report_dt,
@@ -371,7 +377,7 @@ def fetch_full_a_pe_cap_and_mktcap(
     except PublicSourceError:
         pass
 
-    # 3. 历史沪深官方市盈率按总市值调和加权构建 2008-2026 full_a_pe_cap
+    # 3. 历史月报 + 最新日频沪深官方市盈率按总市值调和加权构建全口径一致的 full_a_pe_cap
     try:
         df_sh_pe = call_with_timeout_and_retry(
             lambda: ak.stock_market_pe_lg(symbol="上证"),
@@ -383,18 +389,24 @@ def fetch_full_a_pe_cap_and_mktcap(
         )
         sh_pe_ym: dict[tuple[int, int], float] = {}
         sz_pe_ym: dict[tuple[int, int], float] = {}
+        latest_sh_pe: tuple[date, float] | None = None
+        latest_sz_pe: tuple[date, float] | None = None
         if df_sh_pe is not None and not df_sh_pe.empty:
             for _, r in df_sh_pe.iterrows():
                 dt = _to_date(r.get("日期"))
                 val = _to_float(r.get("平均市盈率"))
                 if dt and val and val > 0:
                     sh_pe_ym[(dt.year, dt.month)] = val
+                    if latest_sh_pe is None or dt >= latest_sh_pe[0]:
+                        latest_sh_pe = (dt, val)
         if df_sz_pe is not None and not df_sz_pe.empty:
             for _, r in df_sz_pe.iterrows():
                 dt = _to_date(r.get("日期"))
                 val = _to_float(r.get("平均市盈率"))
                 if dt and val and val > 0:
                     sz_pe_ym[(dt.year, dt.month)] = val
+                    if latest_sz_pe is None or dt >= latest_sz_pe[0]:
+                        latest_sz_pe = (dt, val)
         for ym, (obs_dt, sh_mc, sz_mc) in sorted(monthly_caps.items()):
             pe_sh = sh_pe_ym.get(ym)
             pe_sz = sz_pe_ym.get(ym)
@@ -408,30 +420,50 @@ def fetch_full_a_pe_cap_and_mktcap(
                         "multiple",
                         "上深官方PE市值调和加权 (stock_market_pe_lg)",
                     )
-    except PublicSourceError:
-        pass
-
-    # 4. 中证全指 (000985) 官方日频加权 PE 补齐最新近端 20 日
-    try:
-        df_000985 = call_with_timeout_and_retry(
-            lambda: ak.index_value_csindex(symbol="000985"),
-            timeout_seconds=15.0,
-            max_retries=1,
-        )
-        if df_000985 is not None and not df_000985.empty and "市盈率1" in df_000985.columns:
-            for _, r in df_000985.iterrows():
-                dt = _to_date(r.get("日期"))
-                val = _to_float(r.get("市盈率1"))
-                if dt and val and val > 0:
-                    pe_cap_by_date[dt] = MacroObsRow(
+        # 用最新同日上深总市值 + 上深最新官方平均市盈率做同口径日频延伸（消除中证000985跨口径跳变）
+        if (
+            latest_daily_caps is not None
+            and latest_sh_pe is not None
+            and latest_sz_pe is not None
+        ):
+            cap_dt, sh_mc_d, sz_mc_d = latest_daily_caps
+            if abs((cap_dt - latest_sh_pe[0]).days) <= 14 and abs((cap_dt - latest_sz_pe[0]).days) <= 14:
+                daily_w_pe = compute_harmonic_cap_weighted_pe(
+                    sh_mc_d, latest_sh_pe[1], sz_mc_d, latest_sz_pe[1]
+                )
+                if daily_w_pe is not None:
+                    pe_cap_by_date[cap_dt] = MacroObsRow(
                         "full_a_pe_cap",
-                        dt,
-                        val,
+                        cap_dt,
+                        daily_w_pe,
                         "multiple",
-                        "中证指数官网 (中证全指 000985 市盈率1)",
+                        "上深官方PE市值调和加权 (stock_market_pe_lg + 交易所日频总市值)",
                     )
     except PublicSourceError:
         pass
+
+    # 4. 仅在主口径完全缺失时，才回退使用中证全指 (000985) 兜底（绝不与上深调和加权口径混拼）
+    if not pe_cap_by_date:
+        try:
+            df_000985 = call_with_timeout_and_retry(
+                lambda: ak.index_value_csindex(symbol="000985"),
+                timeout_seconds=15.0,
+                max_retries=1,
+            )
+            if df_000985 is not None and not df_000985.empty and "市盈率1" in df_000985.columns:
+                for _, r in df_000985.iterrows():
+                    dt = _to_date(r.get("日期"))
+                    val = _to_float(r.get("市盈率1"))
+                    if dt and val and val > 0:
+                        pe_cap_by_date[dt] = MacroObsRow(
+                            "full_a_pe_cap",
+                            dt,
+                            val,
+                            "multiple",
+                            "中证指数官网兜底 (中证全指 000985 市盈率1)",
+                        )
+        except PublicSourceError:
+            pass
 
     return {
         "full_a_pe_cap": [pe_cap_by_date[d] for d in sorted(pe_cap_by_date)],
@@ -1043,79 +1075,51 @@ def fetch_etf_shares_recent(
 # ----------------------------------------------------------------------
 
 
-def sync_l2_public_structure(
+def _purge_stale_cross_source_pe_rows(db: BruceDB, series_id: str, primary_source_prefix: str) -> int:
+    """主口径成功落盘后，清理历史上混入的中证官网跨口径 PE 行，防止旧脏数据残留。"""
+    cnt_row = db.conn.execute(
+        """
+        SELECT COUNT(*) FROM raw_macro_series
+        WHERE series_id = ? AND source LIKE '中证指数官网%'
+        """,
+        [series_id],
+    ).fetchone()
+    stale_cnt = int(cnt_row[0]) if cnt_row else 0
+    if stale_cnt <= 0:
+        return 0
+    # 确认库中已存在主口径行再删，确保 Fail-Closed
+    pri_row = db.conn.execute(
+        """
+        SELECT COUNT(*) FROM raw_macro_series
+        WHERE series_id = ? AND source LIKE ?
+        """,
+        [series_id, f"{primary_source_prefix}%"],
+    ).fetchone()
+    if not pri_row or int(pri_row[0]) == 0:
+        return 0
+    db.conn.execute(
+        """
+        DELETE FROM raw_macro_series
+        WHERE series_id = ? AND source LIKE '中证指数官网%'
+        """,
+        [series_id],
+    )
+    return stale_cnt
+
+
+def sync_l2_daily_validators(
     db: BruceDB,
     config: AppConfig | None = None,
     *,
     write_db: bool = True,
-    national_team_since_year: int = 2023,
     etf_sse_days: int = 5,
     force_refresh_etf: bool = False,
-    hithink_adapter: HithinkRestAdapter | None = None,
 ) -> list[SeriesProbeReport]:
-    """逐条同步 L2 结构层公开数据源；单条失败记 etl_runs(failed) 且绝不阻断其余序列。"""
-    cfg = config or load_config()
+    """轻量日频同步 L2 中 SLA <= 7d 的两项高频验证器：港股指数（HSI/HSTECH）与 19 只宽基 ETF 份额。"""
+    _ = config or load_config()
     reports: list[SeriesProbeReport] = []
 
-    # 1. 沪深 300 PE
-    reports.append(
-        run_macro_series_job(db, series_id="hs300_pe_ttm", layer="l2", fetcher=fetch_hs300_pe_ttm, write_db=write_db)
-    )
-
-    # 2. 全 A 等权 & 中位 PE（合并一次拉取，分别落库审计）
-    t_eq = time.perf_counter()
-    eq_data: dict[str, list[MacroObsRow]] = {}
-    eq_err: str | None = None
-    try:
-        eq_data = fetch_full_a_pe_equal()
-    except Exception as exc:
-        eq_err = f"{type(exc).__name__}: {exc}"
-
-    for sid in ("full_a_pe_equal", "full_a_pe_median"):
-        if eq_err is not None or not eq_data.get(sid):
-            err_txt = eq_err or f"{sid} 返回为空"
-            run_id = db.start_etl_run(f"sync_public_{sid}", "public_l2") if write_db else None
-            if run_id is not None:
-                db.finish_etl_run(run_id, status="failed", rows_affected=0, error_message=err_txt)
-            reports.append(
-                SeriesProbeReport(sid, "l2", "failed", "public_l2", 0, 0, None, None, time.perf_counter() - t_eq, err_txt)
-            )
-        else:
-            sub_rows = eq_data[sid]
-            reports.append(
-                run_macro_series_job(db, series_id=sid, layer="l2", fetcher=lambda r=sub_rows: r, write_db=write_db)
-            )
-
-    # 3. 全 A 加权 PE & 全 A 总市值
-    t_mc = time.perf_counter()
-    mc_data: dict[str, list[MacroObsRow]] = {}
-    mc_err: str | None = None
-    try:
-        mc_data = fetch_full_a_pe_cap_and_mktcap()
-    except Exception as exc:
-        mc_err = f"{type(exc).__name__}: {exc}"
-
-    for sid in ("full_a_pe_cap", "full_a_total_mktcap_yi"):
-        if mc_err is not None or not mc_data.get(sid):
-            err_txt = mc_err or f"{sid} 返回为空"
-            run_id = db.start_etl_run(f"sync_public_{sid}", "public_l2") if write_db else None
-            if run_id is not None:
-                db.finish_etl_run(run_id, status="failed", rows_affected=0, error_message=err_txt)
-            reports.append(
-                SeriesProbeReport(sid, "l2", "failed", "public_l2", 0, 0, None, None, time.perf_counter() - t_mc, err_txt)
-            )
-        else:
-            sub_rows = mc_data[sid]
-            reports.append(
-                run_macro_series_job(db, series_id=sid, layer="l2", fetcher=lambda r=sub_rows: r, write_db=write_db)
-            )
-
-    # 4. 国家统计局 TTM GDP
-    reports.append(
-        run_macro_series_job(db, series_id="cn_gdp_ttm_yi", layer="l2", fetcher=fetch_cn_gdp_ttm, write_db=write_db)
-    )
-
-    # 5. 港股验证器：恒生指数 & 恒生科技（只看香港）
+    # 1. 港股验证器：恒生指数 & 恒生科技（只看香港）
     reports.append(
         run_macro_series_job(db, series_id="hsi_close", layer="l2", fetcher=lambda: fetch_hk_index("HSI"), write_db=write_db)
     )
@@ -1125,67 +1129,7 @@ def sync_l2_public_structure(
         )
     )
 
-    # 6. 国家队季度前十大股东持股（raw_national_team_holdings）
-    t_nt = time.perf_counter()
-    run_nt = db.start_etl_run("sync_public_national_team_holdings", "东方财富数据中心 (RPT_F10_EH_HOLDERS)") if write_db else None
-    try:
-        nt_rows = fetch_national_team_holdings(since_year=national_team_since_year)
-        written = 0
-        if write_db and nt_rows:
-            db.conn.execute("BEGIN TRANSACTION")
-            db.conn.executemany(
-                """
-                INSERT OR REPLACE INTO raw_national_team_holdings (
-                    report_period, disclosure_deadline, holder_group, thscode,
-                    shares_held, pct_total_shares, market_value_cny, source, ingested_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                """,
-                nt_rows,
-            )
-            db.conn.execute("COMMIT")
-            written = len(nt_rows)
-        dates = [r[0] for r in nt_rows]
-        max_dt = max(dates) if dates else None
-        min_dt = min(dates) if dates else None
-        if run_nt is not None:
-            db.finish_etl_run(run_nt, status="success", rows_affected=written, as_of_date=max_dt)
-        reports.append(
-            SeriesProbeReport(
-                "national_team_holdings",
-                "l2",
-                "ok",
-                "东方财富数据中心 (汇金+证金十大股东)",
-                len(nt_rows),
-                written,
-                min_dt,
-                max_dt,
-                time.perf_counter() - t_nt,
-            )
-        )
-    except Exception as exc:
-        try:
-            db.conn.execute("ROLLBACK")
-        except Exception:
-            pass
-        err_msg = f"{type(exc).__name__}: {exc}"
-        if run_nt is not None:
-            db.finish_etl_run(run_nt, status="failed", rows_affected=0, error_message=err_msg)
-        reports.append(
-            SeriesProbeReport(
-                "national_team_holdings",
-                "l2",
-                "failed",
-                "东方财富数据中心",
-                0,
-                0,
-                None,
-                None,
-                time.perf_counter() - t_nt,
-                err_msg,
-            )
-        )
-
-    # 7. 19 只宽基 ETF 公开原始份额（raw_etf_shares_daily）
+    # 2. 19 只宽基 ETF 公开原始份额（raw_etf_shares_daily）
     t_etf = time.perf_counter()
     run_etf = db.start_etl_run("sync_public_etf_shares_daily", "上交所/深交所公开份额") if write_db else None
     try:
@@ -1256,6 +1200,158 @@ def sync_l2_public_structure(
                 None,
                 None,
                 time.perf_counter() - t_etf,
+                err_msg,
+            )
+        )
+
+    return reports
+
+
+def sync_l2_public_structure(
+    db: BruceDB,
+    config: AppConfig | None = None,
+    *,
+    write_db: bool = True,
+    national_team_since_year: int = 2023,
+    etf_sse_days: int = 5,
+    force_refresh_etf: bool = False,
+    hithink_adapter: HithinkRestAdapter | None = None,
+) -> list[SeriesProbeReport]:
+    """逐条同步 L2 结构层公开数据源；单条失败记 etl_runs(failed) 且绝不阻断其余序列。"""
+    cfg = config or load_config()
+    reports: list[SeriesProbeReport] = []
+
+    # 1. 沪深 300 PE（主口径成功后自动清除旧跨源中证静态 PE 脏行）
+    rep_hs300 = run_macro_series_job(
+        db, series_id="hs300_pe_ttm", layer="l2", fetcher=fetch_hs300_pe_ttm, write_db=write_db
+    )
+    if write_db and rep_hs300.ok and rep_hs300.source.startswith("乐咕乐股"):
+        _purge_stale_cross_source_pe_rows(db, "hs300_pe_ttm", "乐咕乐股")
+    reports.append(rep_hs300)
+
+    # 2. 全 A 等权 & 中位 PE（合并一次拉取，分别落库审计）
+    t_eq = time.perf_counter()
+    eq_data: dict[str, list[MacroObsRow]] = {}
+    eq_err: str | None = None
+    try:
+        eq_data = fetch_full_a_pe_equal()
+    except Exception as exc:
+        eq_err = f"{type(exc).__name__}: {exc}"
+
+    for sid in ("full_a_pe_equal", "full_a_pe_median"):
+        if eq_err is not None or not eq_data.get(sid):
+            err_txt = eq_err or f"{sid} 返回为空"
+            run_id = db.start_etl_run(f"sync_public_{sid}", "public_l2") if write_db else None
+            if run_id is not None:
+                db.finish_etl_run(run_id, status="failed", rows_affected=0, error_message=err_txt)
+            reports.append(
+                SeriesProbeReport(sid, "l2", "failed", "public_l2", 0, 0, None, None, time.perf_counter() - t_eq, err_txt)
+            )
+        else:
+            sub_rows = eq_data[sid]
+            reports.append(
+                run_macro_series_job(db, series_id=sid, layer="l2", fetcher=lambda r=sub_rows: r, write_db=write_db)
+            )
+
+    # 3. 全 A 加权 PE & 全 A 总市值（主口径成功后自动清除旧中证 000985 跨口径脏行）
+    t_mc = time.perf_counter()
+    mc_data: dict[str, list[MacroObsRow]] = {}
+    mc_err: str | None = None
+    try:
+        mc_data = fetch_full_a_pe_cap_and_mktcap()
+    except Exception as exc:
+        mc_err = f"{type(exc).__name__}: {exc}"
+
+    for sid in ("full_a_pe_cap", "full_a_total_mktcap_yi"):
+        if mc_err is not None or not mc_data.get(sid):
+            err_txt = mc_err or f"{sid} 返回为空"
+            run_id = db.start_etl_run(f"sync_public_{sid}", "public_l2") if write_db else None
+            if run_id is not None:
+                db.finish_etl_run(run_id, status="failed", rows_affected=0, error_message=err_txt)
+            reports.append(
+                SeriesProbeReport(sid, "l2", "failed", "public_l2", 0, 0, None, None, time.perf_counter() - t_mc, err_txt)
+            )
+        else:
+            sub_rows = mc_data[sid]
+            rep_mc = run_macro_series_job(
+                db, series_id=sid, layer="l2", fetcher=lambda r=sub_rows: r, write_db=write_db
+            )
+            if write_db and sid == "full_a_pe_cap" and rep_mc.ok and rep_mc.source.startswith("上深官方PE"):
+                _purge_stale_cross_source_pe_rows(db, "full_a_pe_cap", "上深官方PE")
+            reports.append(rep_mc)
+
+    # 4. 国家统计局 TTM GDP
+    reports.append(
+        run_macro_series_job(db, series_id="cn_gdp_ttm_yi", layer="l2", fetcher=fetch_cn_gdp_ttm, write_db=write_db)
+    )
+
+    # 5 & 7. 港股验证器（HSI/HSTECH）与 19 只宽基 ETF 份额（复用轻量日频同步编排）
+    reports.extend(
+        sync_l2_daily_validators(
+            db,
+            cfg,
+            write_db=write_db,
+            etf_sse_days=etf_sse_days,
+            force_refresh_etf=force_refresh_etf,
+        )
+    )
+
+    # 6. 国家队季度前十大股东持股（raw_national_team_holdings）
+    t_nt = time.perf_counter()
+    run_nt = db.start_etl_run("sync_public_national_team_holdings", "东方财富数据中心 (RPT_F10_EH_HOLDERS)") if write_db else None
+    try:
+        nt_rows = fetch_national_team_holdings(since_year=national_team_since_year)
+        written = 0
+        if write_db and nt_rows:
+            db.conn.execute("BEGIN TRANSACTION")
+            db.conn.executemany(
+                """
+                INSERT OR REPLACE INTO raw_national_team_holdings (
+                    report_period, disclosure_deadline, holder_group, thscode,
+                    shares_held, pct_total_shares, market_value_cny, source, ingested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                """,
+                nt_rows,
+            )
+            db.conn.execute("COMMIT")
+            written = len(nt_rows)
+        dates = [r[0] for r in nt_rows]
+        max_dt = max(dates) if dates else None
+        min_dt = min(dates) if dates else None
+        if run_nt is not None:
+            db.finish_etl_run(run_nt, status="success", rows_affected=written, as_of_date=max_dt)
+        reports.append(
+            SeriesProbeReport(
+                "national_team_holdings",
+                "l2",
+                "ok",
+                "东方财富数据中心 (汇金+证金十大股东)",
+                len(nt_rows),
+                written,
+                min_dt,
+                max_dt,
+                time.perf_counter() - t_nt,
+            )
+        )
+    except Exception as exc:
+        try:
+            db.conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        err_msg = f"{type(exc).__name__}: {exc}"
+        if run_nt is not None:
+            db.finish_etl_run(run_nt, status="failed", rows_affected=0, error_message=err_msg)
+        reports.append(
+            SeriesProbeReport(
+                "national_team_holdings",
+                "l2",
+                "failed",
+                "东方财富数据中心",
+                0,
+                0,
+                None,
+                None,
+                time.perf_counter() - t_nt,
                 err_msg,
             )
         )

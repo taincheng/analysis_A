@@ -1,10 +1,10 @@
 """Phase 3 Slice 3.3：三层分级定时调度、macOS launchd 模板与系统可观测性模块。
 
 核心工程契约：
-1. 三层周期解耦（严格对齐布鲁斯观察法慢/中/快三层节奏）：
-   - `daily`（交易日 16:30）：`sync --scope l3,futures,options` → `calc --layer l3` → `calc --layer l2` → `report`
-   - `weekly`（每周六 10:00）：`sync --scope l1` → `calc --layer l1` → `report`
-   - `biweekly`（每月 1/15/28 日 10:30）：`sync --scope l2` → `calc --layer l2` → `checkup`（检测旧审计失效告警） → `report`
+1. 三层周期解耦（严格对齐布鲁斯观察法慢/中/快三层节奏与 7 天日频 SLA，纯 Web 展示副本架构）：
+   - `daily`（交易日 16:30）：`sync --scope l3,futures,options,l2_daily` → `calc --layer l3` → `calc --layer l2` → `publish-web`
+   - `weekly`（每周六 10:00）：`sync --scope l1` → `calc --layer l1` → `publish-web`
+   - `biweekly`（每月 1/15/28 日 10:30）：`sync --scope l2` → `calc --layer l2` → `checkup`（检测旧审计失效告警） → `publish-web`
 2. 并发互斥与安全脱敏：
    - 使用 `fcntl.flock` 对 `data/logs/.bruce_pipeline.lock` 加非阻塞/超时文件锁，避免 DuckDB 并发写锁冲突；
    - 所有结构化 JSONL 日志（`data/logs/pipeline_runs.jsonl`）及健康输出强制经 `sanitize_text` 脱敏，
@@ -100,8 +100,9 @@ class SystemHealthReport:
     recent_etl_failed: int
     recent_etl_failures: tuple[dict[str, Any], ...]
     recent_pipeline_runs: tuple[dict[str, Any], ...]
-    latest_report_path: str | None
-    latest_report_age_days: int | None
+    serving_db_ready: bool
+    serving_db_path: str | None
+    serving_db_age_hours: float | None
     launchd_plists: dict[str, dict[str, Any]]
 
     def to_dict(self) -> dict[str, Any]:
@@ -130,8 +131,9 @@ class SystemHealthReport:
             "recent_etl_failed": self.recent_etl_failed,
             "recent_etl_failures": list(self.recent_etl_failures),
             "recent_pipeline_runs": list(self.recent_pipeline_runs),
-            "latest_report_path": self.latest_report_path,
-            "latest_report_age_days": self.latest_report_age_days,
+            "serving_db_ready": self.serving_db_ready,
+            "serving_db_path": self.serving_db_path,
+            "serving_db_age_hours": self.serving_db_age_hours,
             "launchd_plists": self.launchd_plists,
         }
 
@@ -142,27 +144,30 @@ class SystemHealthReport:
 
 
 def get_tier_steps(tier: str) -> tuple[PipelineStepSpec, ...]:
-    """返回指定调度周期的标准化命令序列。"""
+    """返回指定调度周期的标准化命令序列（均以显式 publish-web 收尾，失败可观测不静默）。"""
     t = tier.strip().lower()
     if t == "daily":
         return (
-            PipelineStepSpec("sync_daily_l3_derivs", ("sync", "--scope", "l3,futures,options", "--days", "30")),
+            PipelineStepSpec(
+                "sync_daily_l3_derivs",
+                ("sync", "--scope", "l3,futures,options,l2_daily", "--days", "30", "--etf-days", "5"),
+            ),
             PipelineStepSpec("calc_l3", ("calc", "--layer", "l3")),
             PipelineStepSpec("calc_l2_if", ("calc", "--layer", "l2")),
-            PipelineStepSpec("build_report", ("report",)),
+            PipelineStepSpec("publish_web", ("publish-web",)),
         )
     if t == "weekly":
         return (
             PipelineStepSpec("sync_l1_macro", ("sync", "--scope", "l1")),
             PipelineStepSpec("calc_l1", ("calc", "--layer", "l1")),
-            PipelineStepSpec("build_report", ("report",)),
+            PipelineStepSpec("publish_web", ("publish-web",)),
         )
     if t == "biweekly":
         return (
             PipelineStepSpec("sync_l2_structure", ("sync", "--scope", "l2", "--etf-days", "20")),
             PipelineStepSpec("calc_l2", ("calc", "--layer", "l2")),
             PipelineStepSpec("l2_checkup", ("checkup",)),
-            PipelineStepSpec("build_report", ("report",)),
+            PipelineStepSpec("publish_web", ("publish-web",)),
         )
     raise ValueError(f"不支持的调度层级: {tier!r}，可选：{VALID_TIERS}")
 
@@ -481,7 +486,7 @@ def export_launchd_plists(
         key_val = cfg.load_api_key().get_secret_value()
         if key_val:
             extra_secrets = (key_val,)
-    except RuntimeError:
+    except (RuntimeError, OSError):
         pass
 
     written: dict[str, Path] = {}
@@ -533,26 +538,32 @@ def collect_system_health(
     config: AppConfig | None = None,
     *,
     reference_date: date | None = None,
+    as_of_cutoff: bool = False,
     log_dir: Path | None = None,
     user_agents_dir: Path | None = None,
 ) -> SystemHealthReport:
-    """汇总三层数据时效 SLA、审计记录生命周期、近期 ETL 失败与定时任务状态。"""
+    """汇总三层数据时效 SLA、审计记录生命周期、近期 ETL 失败与定时任务状态。
+
+    当 `as_of_cutoff=True` 且指定 `reference_date` 时，各派生表的新鲜度与行数均严格截断至
+    `<= reference_date`（国家队季报按法定披露截止日 `disclosure_deadline <= reference_date`），
+    避免历史日期回看时泄露未来数据。
+    """
     cfg = config or load_config()
     tz = ZoneInfo(cfg.timezone)
     now_sh = datetime.now(tz)
     ref_dt = reference_date or now_sh.date()
 
-    # 1. 各核心派生表数据时效与 SLA 检查
-    checks_spec: list[tuple[str, str, str, str, int]] = [
-        ("L1", "calc_l1_environment", "calc_l1_environment", "as_of_date", 12),
-        ("L2", "锚一·估值位置", "calc_l2_valuation_position", "as_of_date", 40),
-        ("L2", "锚二·股债利差ERP", "calc_l2_erp_daily", "as_of_date", 40),
-        ("L2", "锚三·国家队季报", "calc_l2_national_team_quarterly", "report_period", 150),
-        ("L2", "验证一·IF年化基差", "calc_l2_if_basis_daily", "trade_date", 7),
-        ("L2", "验证二·19ETF份额速率", "calc_l2_etf_flow_daily", "trade_date", 7),
-        ("L2", "验证三·恒指恒科趋势", "calc_l2_hk_trend_daily", "trade_date", 7),
-        ("L3", "全市场微观结构", "calc_l3_market_daily", "trade_date", 7),
-        ("L3", "300/500期权PCR", "calc_l3_options_pcr_daily", "trade_date", 7),
+    # 1. 各核心派生表数据时效与 SLA 检查：(layer, label, tbl, dt_col, cutoff_col, sla_days)
+    checks_spec: list[tuple[str, str, str, str, str, int]] = [
+        ("L1", "calc_l1_environment", "calc_l1_environment", "as_of_date", "as_of_date", 12),
+        ("L2", "锚一·估值位置", "calc_l2_valuation_position", "as_of_date", "as_of_date", 40),
+        ("L2", "锚二·股债利差ERP", "calc_l2_erp_daily", "as_of_date", "as_of_date", 40),
+        ("L2", "锚三·国家队季报", "calc_l2_national_team_quarterly", "report_period", "disclosure_deadline", 150),
+        ("L2", "验证一·IF年化基差", "calc_l2_if_basis_daily", "trade_date", "trade_date", 7),
+        ("L2", "验证二·19ETF份额速率", "calc_l2_etf_flow_daily", "trade_date", "trade_date", 7),
+        ("L2", "验证三·恒指恒科趋势", "calc_l2_hk_trend_daily", "trade_date", "trade_date", 7),
+        ("L3", "全市场微观结构", "calc_l3_market_daily", "trade_date", "trade_date", 7),
+        ("L3", "300/500期权PCR", "calc_l3_options_pcr_daily", "trade_date", "trade_date", 7),
     ]
 
     existing_tables = {
@@ -563,11 +574,17 @@ def collect_system_health(
     }
 
     freshness_items: list[FreshnessCheckItem] = []
-    for layer, label, tbl, dt_col, sla_days in checks_spec:
+    for layer, label, tbl, dt_col, cutoff_col, sla_days in checks_spec:
         if tbl not in existing_tables:
             freshness_items.append(FreshnessCheckItem(layer, label, None, None, sla_days, "missing", 0))
             continue
-        cnt, max_dt = db.conn.execute(f"SELECT COUNT(*), MAX({dt_col}) FROM {tbl}").fetchone()
+        if as_of_cutoff and reference_date is not None:
+            cnt, max_dt = db.conn.execute(
+                f"SELECT COUNT(*), MAX({dt_col}) FROM {tbl} WHERE {cutoff_col} <= ?",
+                [ref_dt],
+            ).fetchone()
+        else:
+            cnt, max_dt = db.conn.execute(f"SELECT COUNT(*), MAX({dt_col}) FROM {tbl}").fetchone()
         if not cnt or max_dt is None:
             freshness_items.append(FreshnessCheckItem(layer, label, None, None, sla_days, "missing", 0))
         else:
@@ -609,20 +626,17 @@ def collect_system_health(
         if str(r[1]) == "failed"
     ]
 
-    # 4. 最新离线 HTML 看板巡检
-    reports_dir = cfg.output_dir / "reports"
-    latest_rep_path: str | None = None
-    latest_rep_age: int | None = None
-    if reports_dir.exists():
-        html_files = sorted(reports_dir.glob("bruce_dashboard_*.html"))
-        if html_files:
-            newest = html_files[-1]
-            latest_rep_path = str(newest)
-            try:
-                rep_dt = date.fromisoformat(newest.stem.replace("bruce_dashboard_", ""))
-                latest_rep_age = max(0, (ref_dt - rep_dt).days)
-            except ValueError:
-                latest_rep_age = None
+    # 4. Web 只读展示副本（bruce_serve.duckdb）状态巡检
+    serve_db = cfg.serve_duckdb_path
+    serving_ready = serve_db.exists()
+    serving_path: str | None = str(serve_db) if serving_ready else None
+    serving_age_hours: float | None = None
+    if serving_ready:
+        try:
+            age_sec = max(0.0, time.time() - serve_db.stat().st_mtime)
+            serving_age_hours = round(age_sec / 3600.0, 2)
+        except OSError:
+            serving_age_hours = None
 
     # 5. 近期分级流水线运行日志与 launchd 配置状态
     eff_log_dir = log_dir or (cfg.bruce_duckdb_path.parent / "logs")
@@ -663,7 +677,8 @@ def collect_system_health(
         recent_etl_failed=len(failed_etls),
         recent_etl_failures=tuple(failed_etls[:5]),
         recent_pipeline_runs=tuple(recent_pipes),
-        latest_report_path=latest_rep_path,
-        latest_report_age_days=latest_rep_age,
+        serving_db_ready=serving_ready,
+        serving_db_path=serving_path,
+        serving_db_age_hours=serving_age_hours,
         launchd_plists=launchd_status,
     )

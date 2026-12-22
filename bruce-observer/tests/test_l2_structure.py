@@ -134,6 +134,29 @@ def test_national_team_consecutive_multi_quarter_trends() -> None:
     assert out[4].consecutive_decrease_quarters == 2
 
 
+def test_national_team_large_baseline_coverage_collapse_fails_closed() -> None:
+    """大样本基线（>=20条）发生腰斩级覆盖断层且次季维持低位时，两季均须持续告警并 Fail-Closed 降级为 N/A。"""
+    recs: list[NationalTeamHoldingRecord] = []
+    # Q1 & Q2: 25 只持仓稳定
+    for rp, dl in ((date(2025, 12, 31), date(2026, 4, 30)), (date(2026, 3, 31), date(2026, 4, 30))):
+        for i in range(25):
+            recs.append(NationalTeamHoldingRecord(rp, dl, "huijin", f"60{i:04d}.SH", 10_000_000, 10.0))
+    # Q3 & Q4: 仅余 5 只核心控股仓（相对近4季峰值 25 骤降 80%），剩余 5 只股数不变
+    for rp, dl in ((date(2026, 6, 30), date(2026, 8, 31)), (date(2026, 9, 30), date(2026, 10, 31))):
+        for i in range(5):
+            recs.append(NationalTeamHoldingRecord(rp, dl, "huijin", f"60{i:04d}.SH", 10_000_000, 10.0))
+
+    out = evaluate_national_team_series(recs)
+    assert len(out) == 4
+    assert out[1].rating == "中性" and out[1].coverage_drop_warning is False
+    # Q3（25 -> 5）与 Q4（5 -> 5，仍远低于近4季峰值 25）均必须保持预警并 Fail-Closed 为 N/A
+    for q_res in (out[2], out[3]):
+        assert q_res.coverage_drop_warning is True
+        assert q_res.common_shares_qoq_pct == pytest.approx(0.0, abs=1e-12)
+        assert q_res.rating == "N/A"
+        assert "Fail-Closed" in q_res.rationale
+
+
 # ----------------------------------------------------------------------
 # 2. 【核心防坑 2】ERP：轨内 [-2σ, +2σ] 强制输出 中性 + 双因子精确拆解恒等式
 # ----------------------------------------------------------------------

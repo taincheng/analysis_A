@@ -27,6 +27,8 @@ def test_secret_str_never_exposes_value() -> None:
     assert raw not in str(sec)
     assert REDACTED_PLACEHOLDER in repr(sec)
     assert str(sec) == REDACTED_PLACEHOLDER
+    assert not hasattr(sec, "load_web_password")
+    assert not hasattr(sec, "load_web_session_secret")
 
 
 def test_sanitize_and_leak_detection() -> None:

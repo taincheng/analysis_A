@@ -4,6 +4,7 @@
 [paths]
 market_duckdb = "/Users/zhangtc/Library/Application Support/hithink-finance/data/market.duckdb"
 bruce_duckdb = "data/bruce.duckdb"
+serve_duckdb = "data/bruce_serve.duckdb"
 cache_dir = "data/cache"
 output_dir = "output"
 migrations_dir = "sql/migrations"
@@ -73,3 +74,11 @@ expiry_week_days = 5
 
 [timezone]
 name = "Asia/Shanghai"
+
+[web]
+host = "127.0.0.1"
+port = 8000
+session_ttl_hours = 168
+cookie_secure = false
+allow_manual_sync = true
+static_dir = "web/dist"

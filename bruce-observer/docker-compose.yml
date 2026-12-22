@@ -1,0 +1,99 @@
+services:
+  # --------------------------------------------------------------------------
+  # 1. Web 展示服务（只读 bruce_serve.duckdb，不挂载任何同花顺 API Key）
+  # --------------------------------------------------------------------------
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bruce-web
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      BRUCE_OBSERVER_ROOT: /app
+      BRUCE_DUCKDB: /app/data/bruce.duckdb
+      BRUCE_SERVE_DUCKDB: /app/data/bruce_serve.duckdb
+      BRUCE_OUTPUT_DIR: /app/output
+      BRUCE_WEB_HOST: 0.0.0.0
+      BRUCE_WEB_PORT: 8000
+      BRUCE_WEB_STATIC_DIR: /app/web/dist
+      BRUCE_WEB_PASSWORD: ${BRUCE_WEB_PASSWORD:?请在 .env 中设置 BRUCE_WEB_PASSWORD}
+      BRUCE_WEB_SESSION_SECRET: ${BRUCE_WEB_SESSION_SECRET:-}
+      BRUCE_WEB_COOKIE_SECURE: ${BRUCE_WEB_COOKIE_SECURE:-false}
+      # 生产环境默认关闭网页直接触发同步，把凭据与写权限严格隔离在 scheduler 容器内
+      BRUCE_WEB_ALLOW_SYNC: ${BRUCE_WEB_ALLOW_SYNC:-false}
+    volumes:
+      - ./data:/app/data:ro
+      - ./output:/app/output:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - bruce-net
+
+  # --------------------------------------------------------------------------
+  # 2. 定时自动同步引擎（独立持有写权限与同花顺凭据，同步完原子刷新只读副本）
+  # --------------------------------------------------------------------------
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bruce-scheduler
+    restart: unless-stopped
+    entrypoint: ["/app/deploy/scheduler_entrypoint.sh"]
+    environment:
+      TZ: Asia/Shanghai
+      BRUCE_OBSERVER_ROOT: /app
+      BRUCE_DUCKDB: /app/data/bruce.duckdb
+      BRUCE_SERVE_DUCKDB: /app/data/bruce_serve.duckdb
+      BRUCE_CACHE_DIR: /app/data/cache
+      BRUCE_OUTPUT_DIR: /app/output
+      BRUCE_MARKET_DUCKDB: /hithink-app/data/market.duckdb
+      BRUCE_CREDENTIALS_ENV: /hithink-app/credentials.env
+      BRUCE_NODE_BIN_DIR: /usr/local/bin
+      BRUCE_HITHINK_CLI_BIN: /usr/local/bin/hithink-finance
+      XDG_DATA_HOME: /root/.local/share
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      # 宿主机同花顺数据目录（含 data/market.duckdb 与 0600 权限的 credentials.env）
+      - ${HITHINK_APP_DIR:-./host_hithink/app}:/hithink-app
+      # 同步映射给 hithink-finance CLI 默认 Linux 数据目录（确保 data sync 写入同一份 market.duckdb）
+      - ${HITHINK_APP_DIR:-./host_hithink/app}:/root/.local/share/hithink-finance
+      # 同花顺 CLI 登录态目录（~/.hithink-finance）
+      - ${HITHINK_AUTH_DIR:-./host_hithink/auth}:/root/.hithink-finance
+    networks:
+      - bruce-net
+
+  # --------------------------------------------------------------------------
+  # 3. 反向代理与自动 HTTPS（支持纯 IP 80 端口或备案域名自动 HTTPS）
+  # --------------------------------------------------------------------------
+  caddy:
+    image: caddy:2-alpine
+    container_name: bruce-caddy
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      BRUCE_SITE_ADDRESS: ${BRUCE_SITE_ADDRESS:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - bruce-net
+
+networks:
+  bruce-net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

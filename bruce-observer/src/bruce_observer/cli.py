@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-import webbrowser
 from datetime import date
 from pathlib import Path
 
@@ -21,10 +20,11 @@ from bruce_observer.adapters.macro_public import sync_l1_public_macro
 from bruce_observer.adapters.structure_public import (
     backfill_etf_shares_history,
     sync_csi300_long_history,
+    sync_l2_daily_validators,
     sync_l2_public_structure,
 )
 from bruce_observer.config import load_config
-from bruce_observer.db import BruceDB
+from bruce_observer.db import BruceDB, publish_serving_snapshot
 from bruce_observer.engines.backtest import VALID_STRATEGIES, run_multilayer_backtest
 from bruce_observer.engines.etf_calibration import run_etf_pool_calibration
 from bruce_observer.engines.l1_environment import compute_l1_environment, load_policy_anchors_from_db, lookup_policy_anchor
@@ -49,7 +49,6 @@ from bruce_observer.ops.scheduler import (
     export_launchd_plists,
     run_tiered_pipeline,
 )
-from bruce_observer.reporting.html_dashboard import build_offline_dashboard
 
 app = typer.Typer(
     name="bruce",
@@ -272,7 +271,7 @@ def sync(
         ...,
         "--scope",
         "-s",
-        help="同步范围（支持逗号分隔）：l3 | futures | options | l1 | l2 | all",
+        help="同步范围（支持逗号分隔）：l3 | futures | options | l1 | l2 | l2_daily | all",
     ),
     days: int = typer.Option(
         120,
@@ -293,11 +292,11 @@ def sync(
 ) -> None:
     """分层同步数据：l3 调同花顺 CLI；futures/options 走 HithinkRestAdapter；l1/l2 走公开免费源。"""
     scopes = [part.strip().lower() for part in scope.split(",") if part.strip()]
-    valid_scopes = {"l3", "futures", "options", "l1", "l2", "all"}
+    valid_scopes = {"l3", "futures", "options", "l1", "l2", "l2_daily", "all"}
     invalid = [s for s in scopes if s not in valid_scopes]
     if not scopes or invalid:
         console.print(
-            f"[bold red]不支持的 scope: {', '.join(invalid)}[/bold red]，可选：l3 / futures / options / l1 / l2 / all"
+            f"[bold red]不支持的 scope: {', '.join(invalid)}[/bold red]，可选：l3 / futures / options / l1 / l2 / l2_daily / all"
         )
         raise typer.Exit(code=2)
 
@@ -364,6 +363,16 @@ def sync(
                 force_refresh_etf=force_refresh,
             )
         _render_probe_reports_table(l2_reports, "L2 结构层公开数据源同步结果")
+    elif "l2_daily" in scopes:
+        with BruceDB(cfg) as db:
+            l2d_reports = sync_l2_daily_validators(
+                db,
+                cfg,
+                write_db=True,
+                etf_sse_days=etf_days,
+                force_refresh_etf=force_refresh,
+            )
+        _render_probe_reports_table(l2d_reports, "L2 日频验证项（宽基 ETF 份额 + 港股指数）同步结果")
 
 
 @app.command("calc")
@@ -1121,47 +1130,6 @@ def audit_check(
         _render_audit_table(active, "当前仍生效的审计记录 (active)")
 
 
-@app.command("report")
-def report(
-    report_date: str | None = typer.Option(
-        None,
-        "--date",
-        help="报告截点日期（YYYY-MM-DD，默认取各表最新交易日）",
-    ),
-    open_browser: bool = typer.Option(
-        False,
-        "--open",
-        help="生成后使用系统默认浏览器打开离线 HTML 看板",
-    ),
-) -> None:
-    """生成零外部 CDN 依赖的单文件离线 HTML 看板至 output/reports/。"""
-    parsed_date: date | None = None
-    if report_date:
-        try:
-            parsed_date = date.fromisoformat(report_date.strip())
-        except ValueError:
-            console.print(f"[bold red]无效日期格式: {report_date}[/bold red]，请使用 YYYY-MM-DD")
-            raise typer.Exit(code=2)
-
-    cfg = load_config()
-    with BruceDB(cfg) as db:
-        res = build_offline_dashboard(db, cfg, report_date=parsed_date)
-
-    console.print(
-        f"[bold green]离线 HTML 看板已生成[/bold green] | "
-        f"文件: {res.output_path} | 大小: {res.size_bytes / 1024:.1f} KB | "
-        f"截点: L1={res.l1_as_of} / L2={res.l2_valid_count}/6({res.l2_consensus}, 跨度 {res.l2_span_days}d) / "
-        f"L3={res.l3_as_of} / IF={res.if_as_of} / PCR={res.pcr_as_of}"
-    )
-    console.print("[dim]安全与合规校验已通过：零外部 CDN、零密钥泄露、已标注同花顺金融数据 API 与非投资建议声明。[/dim]")
-
-    if open_browser:
-        try:
-            webbrowser.open(res.output_path.as_uri())
-        except Exception as exc:
-            console.print(f"[yellow]自动打开浏览器失败（可直接双击 HTML 查看）: {exc}[/yellow]")
-
-
 @app.command("health")
 def health(
     as_json: bool = typer.Option(
@@ -1211,9 +1179,14 @@ def health(
         else f"[bold yellow]⚠ 需人工关注：{rep.audit_attention_reason}[/bold yellow]"
     )
     console.print(f"[bold]L2 四句话审计状态[/bold]：{aud_line}")
+    serve_txt = (
+        f"{rep.serving_db_path}（距今 {rep.serving_db_age_hours:.1f}h）"
+        if rep.serving_db_ready and rep.serving_db_age_hours is not None
+        else (rep.serving_db_path if rep.serving_db_ready else "未发布（请运行 `bruce publish-web`）")
+    )
     console.print(
         f"[bold]近期 ETL 审计（近 {rep.recent_etl_total} 次）[/bold]："
-        f"失败 {rep.recent_etl_failed} 次 | 最新离线看板：{rep.latest_report_path or '无'}"
+        f"失败 {rep.recent_etl_failed} 次 | Web 只读展示库：{serve_txt}"
     )
     if rep.recent_etl_failures:
         for fail in rep.recent_etl_failures:
@@ -1319,6 +1292,51 @@ def schedule_export(
         console.print(
             "[dim]当前采用非侵入导出模式（未写入 ~/Library/LaunchAgents/）。确认配置无误后可加 `--install` 复制，或使用 `/schedule` 托管。[/dim]"
         )
+
+
+@app.command("publish-web")
+def publish_web() -> None:
+    """将业务分析库原子发布为只读展示副本（bruce_serve.duckdb），供网页服务零锁冲突读取。"""
+    cfg = load_config()
+    if not cfg.bruce_duckdb_path.exists():
+        console.print(f"[bold red]源分析库不存在: {cfg.bruce_duckdb_path}[/bold red]")
+        raise typer.Exit(code=1)
+    dst = publish_serving_snapshot(cfg.bruce_duckdb_path, cfg.serve_duckdb_path)
+    size_mb = dst.stat().st_size / (1024 * 1024)
+    console.print(f"[bold green]已发布只读展示副本:[/bold green] {dst} ({size_mb:.2f} MB)")
+
+
+@app.command("serve")
+def serve(
+    host: str | None = typer.Option(None, "--host", help="监听地址（默认读取配置，一般为 127.0.0.1 或 0.0.0.0）"),
+    port: int | None = typer.Option(None, "--port", help="监听端口（默认 8000）"),
+    reload: bool = typer.Option(False, "--reload", help="开发模式自动热重载"),
+) -> None:
+    """启动 Bruce Observer FastAPI 交互式网页看板服务。"""
+    import uvicorn
+
+    cfg = load_config()
+    if cfg.bruce_duckdb_path.exists() and not cfg.serve_duckdb_path.exists():
+        try:
+            publish_serving_snapshot(cfg.bruce_duckdb_path, cfg.serve_duckdb_path)
+            console.print(f"[dim]首次启动：已自动生成只读展示副本 {cfg.serve_duckdb_path}[/dim]")
+        except Exception as exc:
+            console.print(f"[yellow]生成展示副本失败，将只读回退主库: {exc}[/yellow]")
+
+    bind_host = host or cfg.web.host
+    bind_port = port or cfg.web.port
+    auth_mode = "已开启密码保护 (BRUCE_WEB_PASSWORD)" if cfg.load_web_password() else "本地开发免登录模式"
+    console.print(
+        f"[bold cyan]Bruce Observer Web v{__version__}[/bold cyan] 启动中 → http://{bind_host}:{bind_port} | {auth_mode}"
+    )
+    uvicorn.run(
+        "bruce_observer.web.app:app",
+        host=bind_host,
+        port=bind_port,
+        reload=reload,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )
 
 
 if __name__ == "__main__":

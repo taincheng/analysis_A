@@ -14,7 +14,13 @@ output/
 # Secrets / credentials (strictly forbidden in git)
 .env
 .env.*
+!.env.example
 *credentials*
+
+# Frontend build artifacts and dependencies
+web/node_modules/
+web/dist/
+*.tsbuildinfo
 
 # Python caches
 __pycache__/
