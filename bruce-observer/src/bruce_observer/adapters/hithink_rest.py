@@ -685,3 +685,105 @@ class HithinkRestAdapter:
                 "dividend_count": (data or {}).get("dividend_count") if isinstance(data, dict) else 0,
             },
         )
+
+    def get_fund_daily_batch(
+        self,
+        thscodes: list[str],
+        *,
+        start_date: date,
+        end_date: date,
+        batch_size: int = 10,
+        force_refresh: bool = False,
+        ttl_hours: float = 12.0,
+    ) -> AdapterResult:
+        """批量获取多只场内 ETF 前复权历史日线（`/api/fund/market/historical-batch`，单批最多 10 只，限近 5 年）。"""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in thscodes:
+            code = str(raw).strip().upper()
+            if code and code not in seen:
+                seen.add(code)
+                cleaned.append(code)
+        if not cleaned:
+            return AdapterResult(
+                status="ok",
+                as_of_date=None,
+                source=HITHINK_SOURCE_NAME,
+                rows=[],
+                meta={"batches": 0, "requested": 0, "matched_codes": 0},
+            )
+
+        today_sh = datetime.now(ZoneInfo(self._tz_name)).date()
+        min_allowed = date(today_sh.year - 5, today_sh.month, min(today_sh.day, 28)) + timedelta(days=2)
+        eff_start = max(start_date, min_allowed)
+        eff_end = max(eff_start, end_date)
+        start_ms = shanghai_date_to_ms(eff_start, end_of_day=False, tz_name=self._tz_name)
+        end_ms = shanghai_date_to_ms(eff_end, end_of_day=True, tz_name=self._tz_name)
+
+        step = max(1, min(int(batch_size), 10))
+        all_rows: list[dict[str, Any]] = []
+        matched_codes: set[str] = set()
+        any_live = False
+        as_of: date | None = None
+        batches = 0
+
+        for idx in range(0, len(cleaned), step):
+            chunk = cleaned[idx : idx + step]
+            data, from_cache = self._request_json(
+                "/api/fund/market/historical-batch",
+                {
+                    "thscodes": ",".join(chunk),
+                    "interval": "1d",
+                    "start": start_ms,
+                    "end": end_ms,
+                },
+                ttl_hours=ttl_hours,
+                force_refresh=force_refresh,
+            )
+            batches += 1
+            if not from_cache:
+                any_live = True
+            groups = (data or {}).get("item") or [] if isinstance(data, dict) else []
+            for grp in groups:
+                if not isinstance(grp, dict):
+                    continue
+                code = str(grp.get("thscode") or "").strip().upper()
+                if not code:
+                    continue
+                bars = grp.get("item") or []
+                for bar in bars:
+                    if not isinstance(bar, dict):
+                        continue
+                    dt = ms_to_shanghai_date(bar.get("date_ms") or bar.get("timestamp"), self._tz_name)
+                    close_raw = bar.get("close_price")
+                    if dt is None or close_raw is None:
+                        continue
+                    try:
+                        close_val = float(close_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if close_val <= 0:
+                        continue
+                    matched_codes.add(code)
+                    if as_of is None or dt > as_of:
+                        as_of = dt
+                    all_rows.append(
+                        {
+                            "thscode": code,
+                            "trade_date": dt,
+                            "open": float(bar["open_price"]) if bar.get("open_price") is not None else None,
+                            "high": float(bar["high_price"]) if bar.get("high_price") is not None else None,
+                            "low": float(bar["low_price"]) if bar.get("low_price") is not None else None,
+                            "close": close_val,
+                            "volume": float(bar["volume"]) if bar.get("volume") is not None else None,
+                            "turnover": float(bar["turnover"]) if bar.get("turnover") is not None else None,
+                        }
+                    )
+
+        return AdapterResult(
+            status="ok" if any_live else "cached",
+            as_of_date=as_of,
+            source=HITHINK_SOURCE_NAME,
+            rows=all_rows,
+            meta={"batches": batches, "requested": len(cleaned), "matched_codes": len(matched_codes)},
+        )

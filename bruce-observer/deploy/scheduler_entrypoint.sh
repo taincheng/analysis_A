@@ -25,8 +25,14 @@ SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 CRON_TZ=Asia/Shanghai
 
-# 每个交易日（周一至周五）16:30：日频盘面、期货、期权、ETF/港股同步 + 重算 + 刷新展示库
+# 每个交易日（周一至周五）16:30：日频盘面、期货、期权、ETF/港股及行业雷达盘后初筛 + 重算 + 刷新展示库
 30 16 * * 1-5 root source /etc/bruce-cron.env && cd /app && bruce run-pipeline --tier daily >> /app/data/logs/cron_daily.log 2>&1
+
+# 每个交易日（周一至周五）21:30：行业 ETF 晚间清算（官方份额 + 净值 + 港股收盘）+ 重算 + 刷新展示库
+30 21 * * 1-5 root source /etc/bruce-cron.env && cd /app && bruce run-pipeline --tier sector_evening >> /app/data/logs/cron_sector_evening.log 2>&1
+
+# 每个交易日（周一至周五）08:50：行业 ETF 盘前终审（重仓两融 + 补漏份额）+ 重算 + 刷新展示库
+50 8 * * 1-5 root source /etc/bruce-cron.env && cd /app && bruce run-pipeline --tier sector_preopen >> /app/data/logs/cron_sector_preopen.log 2>&1
 
 # 每周六 10:00：宏观资金面、利率与汇率同步 + 重算 + 刷新展示库
 0 10 * * 6 root source /etc/bruce-cron.env && cd /app && bruce run-pipeline --tier weekly >> /app/data/logs/cron_weekly.log 2>&1

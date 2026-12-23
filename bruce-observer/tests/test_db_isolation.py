@@ -28,6 +28,7 @@ EXPECTED_CORE_TABLES = {
     "raw_national_team_holdings",
     "ref_etf_pool",
     "raw_etf_shares_daily",
+    "raw_etf_prices_daily",
     "calc_l1_environment",
     "l2_checkup_snapshots",
     "l2_audit_records",
@@ -50,6 +51,8 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
             "002_l1_l2_schema",
             "003_l2_derived_tables",
             "004_research_views",
+            "005_etf_prices_daily",
+            "006_sector_radar",
         ]
 
         tables = {
@@ -71,6 +74,8 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
             "002_l1_l2_schema",
             "003_l2_derived_tables",
             "004_research_views",
+            "005_etf_prices_daily",
+            "006_sector_radar",
         ]
 
     # 重新打开同一库文件依然幂等
@@ -80,6 +85,8 @@ def test_migrations_idempotent_and_core_tables_created(tmp_path: Path) -> None:
             "002_l1_l2_schema",
             "003_l2_derived_tables",
             "004_research_views",
+            "005_etf_prices_daily",
+            "006_sector_radar",
         ]
 
 

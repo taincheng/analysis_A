@@ -17,6 +17,15 @@ from bruce_observer.adapters.base import SeriesProbeReport
 from bruce_observer.adapters.hithink_cli import HithinkCliAdapter
 from bruce_observer.adapters.hithink_rest import HithinkRestAdapter
 from bruce_observer.adapters.macro_public import sync_l1_public_macro
+from bruce_observer.adapters.sector_radar_source import (
+    SectorSyncReport,
+    sync_sector_all,
+    sync_sector_backfill,
+    sync_sector_etf_holdings,
+    sync_sector_evening,
+    sync_sector_preopen,
+    sync_sector_t0,
+)
 from bruce_observer.adapters.structure_public import (
     backfill_etf_shares_history,
     sync_csi300_long_history,
@@ -42,8 +51,10 @@ from bruce_observer.engines.l2_structure import compute_l2_structure_all
 from bruce_observer.engines.l3_microstructure import compute_l3_market_microstructure
 from bruce_observer.engines.l3_options_pcr import compute_l3_options_pcr, sync_options_pcr_data
 from bruce_observer.engines.research import run_l89_empirical_validation
+from bruce_observer.engines.sector_radar import compute_sector_radar, resolve_target_trade_date
 from bruce_observer.ops.scheduler import (
     LAUNCHD_LABELS,
+    RUNNABLE_TIERS,
     VALID_TIERS,
     collect_system_health,
     export_launchd_plists,
@@ -271,13 +282,13 @@ def sync(
         ...,
         "--scope",
         "-s",
-        help="同步范围（支持逗号分隔）：l3 | futures | options | l1 | l2 | l2_daily | all",
+        help="同步范围（支持逗号分隔）：l3 | futures | options | l1 | l2 | l2_daily | sector_t0 | sector_evening | sector_preopen | sector_holdings | sector_backfill | all",
     ),
     days: int = typer.Option(
         120,
         "--days",
         "-d",
-        help="期货/期权回溯自然日天数",
+        help="期货/期权/行业ETF回溯自然日天数",
     ),
     etf_days: int = typer.Option(
         20,
@@ -289,14 +300,33 @@ def sync(
         "--force-refresh",
         help="忽略本地 API 缓存强制重新请求",
     ),
+    scratch_db: str | None = typer.Option(
+        None,
+        "--scratch-db",
+        help="仅 sector_backfill 可用：导入已有三年回测 DuckDB 减少重复抓取",
+    ),
 ) -> None:
-    """分层同步数据：l3 调同花顺 CLI；futures/options 走 HithinkRestAdapter；l1/l2 走公开免费源。"""
+    """分层同步数据：l3 调同花顺 CLI；futures/options 走 HithinkRestAdapter；l1/l2/sector_* 走独立数据源。"""
     scopes = [part.strip().lower() for part in scope.split(",") if part.strip()]
-    valid_scopes = {"l3", "futures", "options", "l1", "l2", "l2_daily", "all"}
+    valid_scopes = {
+        "l3",
+        "futures",
+        "options",
+        "l1",
+        "l2",
+        "l2_daily",
+        "sector_t0",
+        "sector_evening",
+        "sector_preopen",
+        "sector_holdings",
+        "sector_all",
+        "sector_backfill",
+        "all",
+    }
     invalid = [s for s in scopes if s not in valid_scopes]
     if not scopes or invalid:
         console.print(
-            f"[bold red]不支持的 scope: {', '.join(invalid)}[/bold red]，可选：l3 / futures / options / l1 / l2 / l2_daily / all"
+            f"[bold red]不支持的 scope: {', '.join(invalid)}[/bold red]，可选：{' / '.join(sorted(valid_scopes))}"
         )
         raise typer.Exit(code=2)
 
@@ -374,6 +404,68 @@ def sync(
             )
         _render_probe_reports_table(l2d_reports, "L2 日频验证项（宽基 ETF 份额 + 港股指数）同步结果")
 
+    def _print_sector_reports(reps: list[SectorSyncReport], title: str) -> None:
+        tbl = Table(title=title, show_header=True, header_style="bold cyan")
+        tbl.add_column("任务", style="bold")
+        tbl.add_column("状态", justify="center")
+        tbl.add_column("写入行数", justify="right")
+        tbl.add_column("最新日期")
+        tbl.add_column("耗时", justify="right")
+        tbl.add_column("说明")
+        for rep in reps:
+            badge = "[bold green]PASS[/bold green]" if rep.ok else "[bold red]FAIL[/bold red]"
+            info = f"{rep.detail}" + (f" [yellow]({rep.error})[/yellow]" if rep.error else "")
+            tbl.add_row(
+                rep.job_name,
+                badge,
+                f"{rep.rows_written:,}",
+                str(rep.as_of_date or "N/A"),
+                f"{rep.elapsed_seconds:.2f}s",
+                info,
+            )
+        console.print(tbl)
+
+    if "sector_t0" in scopes:
+        adapter = HithinkRestAdapter(cfg)
+        with BruceDB(cfg) as db:
+            s_reps = sync_sector_t0(db, adapter, cfg, days=min(days, 30), force_refresh=force_refresh)
+        _print_sector_reports(s_reps, "L3.5 行业 ETF 雷达 · 16:30 盘后同步结果")
+
+    if "sector_evening" in scopes:
+        adapter = HithinkRestAdapter(cfg)
+        with BruceDB(cfg) as db:
+            s_reps = sync_sector_evening(db, adapter, cfg, lookback_days=5, force_refresh=force_refresh)
+        _print_sector_reports(s_reps, "L3.5 行业 ETF 雷达 · 21:30 晚间清算同步结果")
+
+    if "sector_preopen" in scopes:
+        adapter = HithinkRestAdapter(cfg)
+        with BruceDB(cfg) as db:
+            s_reps = sync_sector_preopen(db, adapter, cfg, lookback_days=5, force_refresh=force_refresh)
+        _print_sector_reports(s_reps, "L3.5 行业 ETF 雷达 · 08:50 盘前终审同步结果")
+
+    if "sector_holdings" in scopes:
+        with BruceDB(cfg) as db:
+            s_rep = sync_sector_etf_holdings(db, cfg)
+        _print_sector_reports([s_rep], "L3.5 行业 ETF 雷达 · 季报前十重仓同步结果")
+
+    if "sector_all" in scopes:
+        adapter = HithinkRestAdapter(cfg)
+        with BruceDB(cfg) as db:
+            s_reps = sync_sector_all(db, adapter, cfg, days=min(days, 30), lookback_days=5, force_refresh=force_refresh)
+        _print_sector_reports(s_reps, "L3.5 行业 ETF 雷达 · 全量增量同步结果")
+
+    if "sector_backfill" in scopes:
+        adapter = HithinkRestAdapter(cfg)
+        with BruceDB(cfg) as db:
+            s_reps = sync_sector_backfill(
+                db,
+                adapter,
+                cfg,
+                start_date=date(2024, 1, 1),
+                scratch_db_path=scratch_db,
+            )
+        _print_sector_reports(s_reps, "L3.5 行业 ETF 雷达 · 三年历史底座回填结果")
+
 
 @app.command("calc")
 def calc(
@@ -381,13 +473,23 @@ def calc(
         "l3",
         "--layer",
         "-l",
-        help="计算层级：l3 | l2 | l1 | all",
+        help="计算层级：l3 | l2 | l1 | sector_radar | all",
+    ),
+    stage: str = typer.Option(
+        "auto",
+        "--stage",
+        help="仅 sector_radar 使用：auto | t0_close | t0_evening | t1_preopen",
+    ),
+    days: int = typer.Option(
+        0,
+        "--days",
+        help="仅 sector_radar 使用：增量重算最近 N 个自然日（0=自动：空表全量，否则最近30日）",
     ),
 ) -> None:
     """从本地原始表与只读挂载的 fuyao_raw 计算派生指标表。"""
     layer_norm = layer.strip().lower()
-    if layer_norm not in ("l1", "l2", "l3", "all"):
-        console.print(f"[bold red]不支持的层级: {layer}[/bold red]，可选值：l1 / l2 / l3 / all")
+    if layer_norm not in ("l1", "l2", "l3", "sector_radar", "all"):
+        console.print(f"[bold red]不支持的层级: {layer}[/bold red]，可选值：l1 / l2 / l3 / sector_radar / all")
         raise typer.Exit(code=2)
 
     cfg = load_config()
@@ -682,6 +784,39 @@ def calc(
                 console.print(f"[dim]判读依据：{rationale}[/dim]")
             else:
                 console.print("[yellow]尚无 L1 公开宏观数据，请先运行 `bruce sync --scope l1`。[/yellow]")
+
+        if layer_norm in ("sector_radar", "all"):
+            from datetime import timedelta
+
+            stage_norm = stage.strip().lower()
+            target_dt = resolve_target_trade_date(db, stage_norm, config=cfg) if stage_norm != "auto" else None
+            if stage_norm in ("t0_close", "t0_evening") and target_dt is None:
+                console.print(f"[yellow]今日非 A 股交易日或行情尚未入库，已按 Fail-Closed 安全跳过 sector_radar ({stage_norm})。[/yellow]")
+            else:
+                existing_cnt = db.conn.execute("SELECT COUNT(*) FROM calc_sector_radar_daily").fetchone()[0]
+                eff_end_dt = target_dt
+                if days > 0:
+                    ref_end = eff_end_dt or db.conn.execute("SELECT MAX(trade_date) FROM raw_sector_etf_prices_daily").fetchone()[0]
+                    eff_start_dt = (ref_end - timedelta(days=days)) if ref_end else date(2024, 4, 1)
+                elif existing_cnt > 0 and stage_norm != "auto":
+                    ref_end = eff_end_dt or db.conn.execute("SELECT MAX(trade_date) FROM raw_sector_etf_prices_daily").fetchone()[0]
+                    eff_start_dt = (ref_end - timedelta(days=20)) if ref_end else date(2024, 4, 1)
+                else:
+                    eff_start_dt = date(2024, 4, 1)
+
+                sr = compute_sector_radar(
+                    db,
+                    cfg,
+                    start_date=eff_start_dt,
+                    end_date=eff_end_dt,
+                    stage=stage_norm,
+                )
+                console.print(
+                    f"[bold green]L3.5 行业 ETF 拥挤度与脆性雷达计算完成[/bold green] | "
+                    f"落盘 {sr.rows_written:,} 行（跌股Top50 {sr.decliner_rows_written:,} 行，{sr.etf_count} 只ETF） | "
+                    f"区间: {sr.min_date} ~ {sr.max_date} | 阶段: {sr.latest_stage} ({sr.latest_completeness}) | "
+                    f"门控: {sr.latest_macro_gate} | 耗时: {sr.elapsed_seconds:.2f}s"
+                )
 
 
 @app.command("calibrate-etf")
@@ -1221,8 +1356,8 @@ def run_pipeline(
 ) -> None:
     """运行带互斥锁与脱敏 JSONL 审计日志的三层分级调度流水线。"""
     t_norm = tier.strip().lower()
-    if t_norm not in VALID_TIERS:
-        console.print(f"[bold red]不支持的 tier: {tier}[/bold red]，可选：{', '.join(VALID_TIERS)}")
+    if t_norm not in RUNNABLE_TIERS:
+        console.print(f"[bold red]不支持的 tier: {tier}[/bold red]，可选：{', '.join(RUNNABLE_TIERS)}")
         raise typer.Exit(code=2)
 
     cfg = load_config()
@@ -1275,7 +1410,9 @@ def schedule_export(
     tbl.add_column("触发计划")
     tbl.add_column("导出文件路径")
     schedules_cn = {
-        "daily": "周一至周五 16:30",
+        "daily": "周一至周五 16:30（日频盘面 + 行业雷达盘后初筛）",
+        "sector_evening": "周一至周五 21:30（行业ETF份额 + 净值 + 港股晚间清算）",
+        "sector_preopen": "周一至周五 08:50（重仓两融 + 补漏份额盘前终审）",
         "weekly": "每周六 10:00",
         "biweekly": "每月 1 / 15 / 28 日 10:30",
     }
@@ -1292,6 +1429,207 @@ def schedule_export(
         console.print(
             "[dim]当前采用非侵入导出模式（未写入 ~/Library/LaunchAgents/）。确认配置无误后可加 `--install` 复制，或使用 `/schedule` 托管。[/dim]"
         )
+
+
+@app.command("etf-report")
+def etf_report(
+    report_date: str | None = typer.Option(
+        None,
+        "--date",
+        help="指定报表截面日期（YYYY-MM-DD，默认取库内最新有效份额日期）",
+    ),
+    sort_by: str = typer.Option(
+        "flow_5d",
+        "--sort",
+        help="排序口径：flow_5d(默认) | flow_1d | flow_20d | rate_5d | rate_20d | aum",
+    ),
+    output_dir: Path | None = typer.Option(
+        None,
+        "--output-dir",
+        help="固定报表导出目录（默认输出至 output/etf_reports/）",
+    ),
+    no_write: bool = typer.Option(
+        False,
+        "--no-write",
+        help="仅在终端打印表格，不写入 Markdown/CSV 文件",
+    ),
+) -> None:
+    """生成 19 只宽基 ETF 资金流向固定报表（支持终端查看 + 落盘 Markdown/CSV 归档）。"""
+    from bruce_observer.db import resolve_serving_db_path
+    from bruce_observer.reporting.etf_report import (
+        SORT_LABELS,
+        compute_etf_flow_report,
+        export_etf_report_files,
+        normalize_sort_key,
+    )
+
+    cfg = load_config()
+    eff_dt: date | None = None
+    if report_date:
+        try:
+            eff_dt = date.fromisoformat(report_date.strip())
+        except ValueError:
+            console.print(f"[bold red]无效日期格式: {report_date}，请使用 YYYY-MM-DD[/bold red]")
+            raise typer.Exit(code=2)
+
+    sk = normalize_sort_key(sort_by)
+    db_path = cfg.bruce_duckdb_path if cfg.bruce_duckdb_path.exists() else resolve_serving_db_path(cfg)
+    if not db_path.exists():
+        console.print(f"[bold red]未找到数据库文件: {db_path}[/bold red]")
+        raise typer.Exit(code=1)
+
+    with BruceDB(cfg, bruce_db_path=db_path, read_only=True, attach_market=False, auto_migrate=False) as db:
+        if no_write:
+            rep = compute_etf_flow_report(db, report_date=eff_dt, sort_by=sk)
+            written_files = None
+        else:
+            exported = export_etf_report_files(db, cfg, report_date=eff_dt, output_dir=output_dir, sort_by=sk)
+            rep = exported["report"]
+            written_files = exported["files"]
+
+    totals = rep["totals"]
+    as_of = rep.get("as_of_date") or "—"
+    tbl = Table(
+        title=f"19 只宽基 ETF 资金流向固定报表（截至 {as_of} · 按{SORT_LABELS[sk]}排序）"
+    )
+    tbl.add_column("#", justify="right", style="dim")
+    tbl.add_column("代码", style="cyan")
+    tbl.add_column("名称", style="bold")
+    tbl.add_column("板块")
+    tbl.add_column("规模(亿)", justify="right")
+    tbl.add_column("近5日(亿)", justify="right")
+    tbl.add_column("近5日增速", justify="right")
+    tbl.add_column("近1日(亿)", justify="right")
+    tbl.add_column("近20日(亿)", justify="right")
+
+    def _c_signed(v: float | None, suffix: str = "") -> str:
+        if v is None:
+            return "—"
+        txt = f"{v:+.2f}{suffix}"
+        if v > 0:
+            return f"[red]{txt}[/red]"
+        if v < 0:
+            return f"[green]{txt}[/green]"
+        return txt
+
+    for m in rep["members"]:
+        if m.get("is_stale"):
+            tbl.add_row(
+                "—",
+                m["thscode"],
+                f"[dim]{m['name']} (停更)[/dim]",
+                m["family_label"],
+                f"{m['aum_yi']:,.1f}" if m.get("aum_yi") is not None else "—",
+                "[dim]未计入[/dim]",
+                f"[dim]{m['rate_5d_pct']:+.2f}%[/dim]" if m.get("rate_5d_pct") is not None else "—",
+                "[dim]未计入[/dim]",
+                "[dim]未计入[/dim]",
+            )
+        else:
+            tbl.add_row(
+                str(m["rank"]),
+                m["thscode"],
+                m["name"],
+                m["family_label"],
+                f"{m['aum_yi']:,.1f}" if m.get("aum_yi") is not None else "—",
+                _c_signed(m.get("flow_5d_yi")),
+                _c_signed(m.get("rate_5d_pct"), "%"),
+                _c_signed(m.get("flow_1d_yi")),
+                _c_signed(m.get("flow_20d_yi")),
+            )
+    console.print(tbl)
+    f5 = totals.get("flow_5d_yi")
+    f1 = totals.get("flow_1d_yi")
+    f20 = totals.get("flow_20d_yi")
+    console.print(
+        f"合计（{totals['fresh_count']}/{totals['pool_size']} 只有效）："
+        f"近5日 {f'{f5:+.2f}亿' if f5 is not None else '—'}（{totals['inflow_count_5d']}进/{totals['outflow_count_5d']}出） | "
+        f"近1日 {f'{f1:+.2f}亿' if f1 is not None else '—'} | "
+        f"近20日 {f'{f20:+.2f}亿' if f20 is not None else '—'}"
+    )
+    if written_files:
+        console.print(f"[bold green]已导出固定报表：[/bold green]")
+        console.print(f"  Markdown: {written_files['markdown_dated']}（同步更新 {written_files['markdown_latest'].name}）")
+        console.print(f"  CSV     : {written_files['csv_dated']}（同步更新 {written_files['csv_latest'].name}）")
+
+
+@app.command("sector-radar")
+def sector_radar_cmd(
+    report_date: str | None = typer.Option(
+        None,
+        "--date",
+        help="指定截点日期（YYYY-MM-DD，默认取最新交易日）",
+    ),
+) -> None:
+    """查看 18 只行业/主题 ETF 的三阶段拥挤度与脆弱性雷达快照（状态预警 ≠ 自动买卖指令）。"""
+    from bruce_observer.db import resolve_serving_db_path
+    from bruce_observer.reporting.dashboard_service import get_sector_radar_payload
+
+    cfg = load_config()
+    eff_dt: date | None = None
+    if report_date:
+        try:
+            eff_dt = date.fromisoformat(report_date.strip())
+        except ValueError:
+            console.print(f"[bold red]无效日期格式: {report_date}，请使用 YYYY-MM-DD[/bold red]")
+            raise typer.Exit(code=2)
+
+    db_path = cfg.bruce_duckdb_path if cfg.bruce_duckdb_path.exists() else resolve_serving_db_path(cfg)
+    with BruceDB(cfg, bruce_db_path=db_path, read_only=True, attach_market=False, auto_migrate=False) as db:
+        payload = get_sector_radar_payload(db, cfg, report_date=eff_dt)
+
+    mg = payload["macro_gate"]
+    console.print(
+        f"[bold cyan]L3.5 板块拥挤雷达[/bold cyan] | 日期: [bold]{payload['report_date']}[/bold] | "
+        f"阶段: {payload['stage_label']}（{payload['completeness_label']}） | "
+        f"宏观门控: [bold]{mg['label']}[/bold]（{mg['plain_note']}）"
+    )
+    tbl = Table(title="18 只行业/主题 ETF 拥挤度与脆性扫描（状态预警 ≠ 自动买卖指令）")
+    tbl.add_column("代码", style="cyan", no_wrap=True)
+    tbl.add_column("名称", style="bold", no_wrap=True)
+    tbl.add_column("组别", no_wrap=True)
+    tbl.add_column("涨跌", justify="right", no_wrap=True)
+    tbl.add_column("量比", justify="right", no_wrap=True)
+    tbl.add_column("1D/5D份额", justify="right", no_wrap=True)
+    tbl.add_column("两融Z", justify="right", no_wrap=True)
+    tbl.add_column("晚拥挤", justify="center", no_wrap=True)
+    tbl.add_column("综合Z", justify="right", no_wrap=True)
+    tbl.add_column("脆性", justify="center", no_wrap=True)
+    tbl.add_column("状态", justify="center", no_wrap=True)
+
+    grp_short = {"tech": "科技", "growth": "制造", "fin_cyc": "金周红"}
+    lvl_style = {
+        "red_blackswan": "bold white on red",
+        "red_crowd": "bold red",
+        "orange_crowd": "bold dark_orange",
+        "yellow_vol": "bold yellow",
+        "yellow_watch": "yellow",
+        "pullback_release": "bold cyan",
+        "low_crowd_uptrend": "bold green",
+        "green": "dim",
+    }
+    for e in payload["etfs"]:
+        st = lvl_style.get(e["alert_level"], "")
+        sh_txt = (
+            f"{e['sh_chg_1d']:+.2f}%/{e['sh_chg_5d']:+.2f}%"
+            if (e["sh_chg_1d"] is not None and e["sh_chg_5d"] is not None)
+            else (f"{e['sh_chg_1d']:+.2f}%/—" if e["sh_chg_1d"] is not None else "待披露")
+        )
+        tbl.add_row(
+            e["thscode"],
+            e["name"],
+            grp_short.get(e["sector_group"], e["sector_group"]),
+            f"{e['ret_1d']:+.2f}%" if e["ret_1d"] is not None else "—",
+            f"{e['vr20']:.2f}x" if e["vr20"] is not None else "—",
+            sh_txt,
+            f"{e['top4_rz_bal_z']:+.2f}" if e["top4_rz_bal_z"] is not None else "待披露",
+            f"{e['crowd_no_rz_score']}/3",
+            f"{e['crowd_z']:+.2f}" if e["crowd_z"] is not None else "—",
+            f"{e['score_preopen']}/6" if e["data_completeness"] == "full_complete" else f"{e['score_t0']}/4",
+            f"[{st}]{e['alert_label']}[/{st}]" if st else e["alert_label"],
+        )
+    console.print(tbl)
+    console.print("[dim]免责声明：本模块基于历史统计特征做拥挤度与结构脆性预警，状态预警 ≠ 自动买卖指令，不构成投资建议。[/dim]")
 
 
 @app.command("publish-web")
@@ -1326,9 +1664,16 @@ def serve(
     bind_host = host or cfg.web.host
     bind_port = port or cfg.web.port
     auth_mode = "已开启密码保护 (BRUCE_WEB_PASSWORD)" if cfg.load_web_password() else "本地开发免登录模式"
+    auto_sched_on = bool(cfg.web.auto_schedule_enabled and cfg.web.allow_manual_sync)
+    sched_mode = (
+        "已开启（工作日 08:50 / 16:30 / 21:30 · 周六 10:00 · 每月1/15/28日 10:30）"
+        if auto_sched_on
+        else "未开启（由外部 cron/launchd 托管或只读模式）"
+    )
     console.print(
         f"[bold cyan]Bruce Observer Web v{__version__}[/bold cyan] 启动中 → http://{bind_host}:{bind_port} | {auth_mode}"
     )
+    console.print(f"[dim]服务端内置定时自动同步：{sched_mode}[/dim]")
     uvicorn.run(
         "bruce_observer.web.app:app",
         host=bind_host,

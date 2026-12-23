@@ -1,0 +1,136 @@
+schema_version: '1.0'
+calibrated_version: sector_radar_v1
+calibrated_at: '2026-12-23'
+calibration_period: 2024-04-01 ~ 2026-12-21
+source: 同花顺金融数据 API (行情/净值/历史季报持仓) + 上深交易所公开数据 (ETF份额/两融明细)
+params:
+  crowd_z_orange: 1.0
+  crowd_z_red: 1.3
+  vr20_thresh: 1.5
+  sh5d_pct_thresh: 2.0
+  sh5d_z_thresh: 0.8
+  prem_chg_thresh: 0.15
+  rz_bal_z_thresh: 1.0
+  split_jump_thresh: 0.25
+  anomaly_jump_thresh: 0.30
+  pullback_ret_thresh: -3.0
+  pullback_combo_ret_thresh: -2.0
+  pullback_combo_fall50_cnt: 3
+  uptrend_crowd_z_max: 0.4
+  uptrend_rz_bal_z_max: 0.3
+  uptrend_top2_wret_min: 0.5
+  cold_crowd_z_thresh: -1.0
+etfs:
+  # 高弹性科技 / AI / 消费电子 (8只)
+  - thscode: 515880.SH
+    name: 通信ETF国泰
+    sector_group: tech
+    exchange: SH
+    is_active: true
+    note: 光模块/AI算力通信绝对龙头
+  - thscode: 515050.SH
+    name: 通信ETF华夏
+    sector_group: tech
+    exchange: SH
+    is_active: true
+    note: 5G通信与算力硬件代表
+  - thscode: 512480.SH
+    name: 半导体ETF国联安
+    sector_group: tech
+    exchange: SH
+    is_active: true
+    note: 全产业链半导体旗舰
+  - thscode: 588200.SH
+    name: 科创芯片ETF嘉实
+    sector_group: tech
+    exchange: SH
+    is_active: true
+    note: 科创板芯片高弹性最大旗舰
+  - thscode: 159819.SZ
+    name: 人工智能ETF易方达
+    sector_group: tech
+    exchange: SZ
+    is_active: true
+    note: AI算力与应用综合旗舰
+  - thscode: 159852.SZ
+    name: 软件ETF嘉实
+    sector_group: tech
+    exchange: SZ
+    is_active: true
+    note: 信创与AI软件代表
+  - thscode: 512980.SH
+    name: 传媒ETF广发
+    sector_group: tech
+    exchange: SH
+    is_active: true
+    note: AI应用与游戏传媒龙头
+  - thscode: 159732.SZ
+    name: 消费电子ETF华夏
+    sector_group: tech
+    exchange: SZ
+    is_active: true
+    note: 消费电子主题规模最大旗舰（果链/终端硬件）
+
+  # 制造 / 成长 / 医药 (4只)
+  - thscode: 515790.SH
+    name: 光伏ETF华泰柏瑞
+    sector_group: growth
+    exchange: SH
+    is_active: true
+    note: 光伏新能源产业链龙头
+  - thscode: 512660.SH
+    name: 军工ETF国泰
+    sector_group: growth
+    exchange: SH
+    is_active: true
+    note: 国防军工行业旗舰
+  - thscode: 512010.SH
+    name: 医药ETF易方达
+    sector_group: growth
+    exchange: SH
+    is_active: true
+    note: 医药大盘龙头集中池
+  - thscode: 512170.SH
+    name: 医疗ETF华宝
+    sector_group: growth
+    exchange: SH
+    is_active: true
+    note: 医疗器械与CXO规模旗舰
+
+  # 金融 / 消费 / 周期 / 红利 (6只)
+  - thscode: 512880.SH
+    name: 证券ETF国泰
+    sector_group: fin_cyc
+    exchange: SH
+    is_active: true
+    note: 券商高Beta旗帜
+  - thscode: 512800.SH
+    name: 银行ETF华宝
+    sector_group: fin_cyc
+    exchange: SH
+    is_active: true
+    note: 银行红利低波权重代表
+  - thscode: 512690.SH
+    name: 酒ETF鹏华
+    sector_group: fin_cyc
+    exchange: SH
+    is_active: true
+    note: 白酒消费高集中度龙头
+  - thscode: 512400.SH
+    name: 有色金属ETF南方
+    sector_group: fin_cyc
+    exchange: SH
+    is_active: true
+    note: 有色金属与资源周期旗舰
+  - thscode: 515220.SH
+    name: 煤炭ETF国泰
+    sector_group: fin_cyc
+    exchange: SH
+    is_active: true
+    note: 高股息煤炭周期代表
+  - thscode: 510880.SH
+    name: 红利ETF华泰柏瑞
+    sector_group: fin_cyc
+    exchange: SH
+    is_active: true
+    note: 上证红利老牌百亿旗舰（防御风向标）

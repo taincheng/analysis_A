@@ -6,11 +6,13 @@ import {
   Compass,
   Landmark,
   LogOut,
+  Radar,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   TrendingUp,
 } from "lucide-react";
-import type { HealthView, TabId } from "../api/types";
+import type { HealthView, SyncStatusPayload, TabId } from "../api/types";
 
 interface HeaderNavProps {
   activeTab: TabId;
@@ -20,6 +22,9 @@ interface HeaderNavProps {
   latestDate: string | null;
   onDateChange: (dt: string | null) => void;
   health: HealthView | null;
+  syncStatus: SyncStatusPayload | null;
+  syncSubmitting: boolean;
+  onSyncAll: () => void;
   authEnabled: boolean;
   onLogout: () => void;
 }
@@ -29,6 +34,7 @@ const TABS: { id: TabId; label: string; icon: typeof Compass }[] = [
   { id: "valuation", label: "估值与大资金", icon: BarChart3 },
   { id: "macro", label: "资金面与利率", icon: Landmark },
   { id: "tape", label: "盘面与期权", icon: Activity },
+  { id: "sector_radar", label: "板块拥挤雷达", icon: Radar },
   { id: "ops", label: "数据与复盘", icon: ShieldCheck },
 ];
 
@@ -40,6 +46,9 @@ export function HeaderNav({
   latestDate,
   onDateChange,
   health,
+  syncStatus,
+  syncSubmitting,
+  onSyncAll,
   authEnabled,
   onLogout,
 }: HeaderNavProps) {
@@ -48,6 +57,17 @@ export function HeaderNav({
   const canPrev = currentIdx >= 0 && currentIdx < dates.length - 1;
   const canNext = currentIdx > 0;
   const isHistorical = Boolean(selectedDate && latestDate && selectedDate !== latestDate);
+  const isSyncing = Boolean(syncSubmitting || syncStatus?.sync_job.running);
+  const activeTier = syncStatus?.sync_job.active_tier;
+  const allowManualSync = syncStatus?.allow_manual_sync ?? true;
+  const nextAuto = syncStatus?.scheduler?.next_run;
+  const autoRunning = Boolean(syncStatus?.scheduler?.enabled && syncStatus?.scheduler?.running);
+
+  const syncTitle = isSyncing
+    ? `后台正在同步（${activeTier ?? "all"}），完成后会自动刷新页面数据`
+    : nextAuto
+      ? `一键同步全部数据（行情/宏观/估值/宽基ETF/18只行业雷达）｜服务端自动定时已开启，下次：${nextAuto.scheduled_at}（${nextAuto.label}）`
+      : "一键同步全部数据（行情/宏观/估值/宽基ETF/18只行业雷达）";
 
   return (
     <header className="app-header">
@@ -59,11 +79,30 @@ export function HeaderNav({
             </div>
             <div>
               <div className="brand-title">A 股市场状态与数据结论看板</div>
-              <div className="brand-sub">大白话市场状态追踪 · 状态描述 ≠ 择时指令</div>
+              <div className="brand-sub">
+                大白话市场状态追踪 · 状态描述 ≠ 择时指令
+                {autoRunning && nextAuto && (
+                  <span className="num" style={{ marginLeft: 8, color: "var(--teal)", fontWeight: 550 }}>
+                    · 自动定时已开启（下次 {nextAuto.scheduled_at.slice(5)}）
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
           <div className="header-controls">
+            {allowManualSync && (
+              <button
+                type="button"
+                className="pill-btn primary"
+                disabled={isSyncing}
+                onClick={onSyncAll}
+                title={syncTitle}
+              >
+                <RefreshCw size={14} className={isSyncing ? "spin" : undefined} />
+                {isSyncing ? (activeTier === "all" ? "全部同步中…" : "后台同步中…") : "一键全部同步"}
+              </button>
+            )}
             {dates.length > 0 && (
               <div className="date-picker-group" aria-label="历史交易日切换">
                 <button

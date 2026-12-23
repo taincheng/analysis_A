@@ -1,4 +1,5 @@
-export type TabId = "overview" | "valuation" | "macro" | "tape" | "ops";
+export type TabId = "overview" | "valuation" | "macro" | "tape" | "sector_radar" | "ops";
+export type SyncTierKey = "all" | "daily" | "sector_evening" | "sector_preopen" | "weekly" | "biweekly";
 export type RangeKey = "90d" | "6m" | "1y" | "3y" | "5y" | "all";
 export type UniverseKey = "sh_sz" | "all_a";
 
@@ -67,8 +68,87 @@ export interface CheckupItemPlain {
   as_of_date: string;
   rating: string;
   rating_hint: string;
+  semantic_label?: string;
+  semantic_badge_class?: string;
+  compact_reading?: string;
   summary: string;
   phase_pending: boolean;
+  closeness?: "near" | "mid" | "far" | "na" | string;
+  closeness_pct?: number;
+  proximity_note?: string;
+  threshold_note?: string;
+  jump_tab?: TabId;
+  jump_anchor?: string;
+}
+
+export interface BriefingLayerItem {
+  step: string;
+  horizon: string;
+  status: string;
+  tone: string;
+  implication: string;
+  jump_tab: TabId;
+  jump_anchor: string;
+}
+
+export interface BriefingHistoryAnchor {
+  available: boolean;
+  cohort_label: string;
+  win_rate_3m: string;
+  mean_ret_3m: string;
+  median_ret_3m: string;
+  mean_mdd_3m: string;
+  sample_note: string;
+  contrast_note: string;
+  jump_tab: TabId;
+  jump_anchor: string;
+}
+
+export interface BriefingDeltaEvent {
+  kind: string;
+  tone: string;
+  title: string;
+  detail: string;
+  jump_tab: TabId;
+  jump_anchor: string;
+  jump_label: string;
+}
+
+export interface BriefingWatchTrigger {
+  badge: string;
+  tone: string;
+  condition: string;
+  outcome: string;
+  jump_tab: TabId;
+  jump_anchor: string;
+}
+
+export interface BriefingScenarioCard {
+  id: string;
+  icon: "compass" | "repeat" | "shield" | "wallet" | string;
+  role_title: string;
+  horizon_pill: string;
+  stance_label: string;
+  stance_badge_class: string;
+  summary: string;
+  checklist: { label: string; text: string }[];
+  jump_tab: TabId;
+  jump_anchor: string;
+  jump_label: string;
+}
+
+export interface InvestorBriefing {
+  phase_code: string;
+  phase_tag: string;
+  phase_badge_class: string;
+  headline: string;
+  one_liner: string;
+  layers: BriefingLayerItem[];
+  history_anchor: BriefingHistoryAnchor;
+  delta_events: BriefingDeltaEvent[];
+  watch_triggers: BriefingWatchTrigger[];
+  scenario_cards: BriefingScenarioCard[];
+  counts_plain: string;
 }
 
 export interface TriggerProximityRow {
@@ -236,6 +316,7 @@ export interface OverviewPayload {
     disclaimer: string;
   };
   plain_summary: PlainSummary;
+  briefing?: InvestorBriefing;
   benchmark_strip: BenchmarkCard[];
   insights: InsightItem[];
   checkup: {
@@ -267,6 +348,91 @@ export interface OverviewPayload {
   health: HealthView | null;
 }
 
+export interface ChartMilestone {
+  date: string;
+  orig_date: string;
+  label: string;
+}
+
+export type EtfReportSortKey = "flow_5d" | "flow_1d" | "flow_20d" | "rate_5d" | "rate_20d" | "aum";
+
+export interface EtfReportMember {
+  rank: number | null;
+  thscode: string;
+  name: string;
+  family: string;
+  family_label: string;
+  weight: number;
+  weight_pct: number;
+  as_of_date: string | null;
+  is_stale: boolean;
+  stale_days: number | null;
+  latest_price: number | null;
+  price_source: string;
+  shares_yi: number | null;
+  aum_yi: number | null;
+  flow_1d_yi: number | null;
+  shares_1d_yi: number | null;
+  rate_1d_pct: number | null;
+  flow_5d_yi: number | null;
+  shares_5d_yi: number | null;
+  rate_5d_pct: number | null;
+  flow_20d_yi: number | null;
+  shares_20d_yi: number | null;
+  rate_20d_pct: number | null;
+  single_day_spike: boolean;
+  notes: string[];
+}
+
+export interface EtfReportFamilySummary {
+  family: string;
+  label: string;
+  etf_count: number;
+  aum_yi: number | null;
+  flow_1d_yi: number | null;
+  flow_5d_yi: number | null;
+  flow_20d_yi: number | null;
+  rate_5d_pct: number | null;
+  rate_20d_pct: number | null;
+}
+
+export interface EtfFlowMemberReport {
+  as_of_date: string | null;
+  report_date: string | null;
+  sort_by: EtfReportSortKey;
+  sort_label: string;
+  has_price_data: boolean;
+  windows: {
+    d1: string | null;
+    d5: string | null;
+    d20: string | null;
+  };
+  totals: {
+    as_of_date: string | null;
+    pool_size: number;
+    fresh_count: number;
+    stale_count: number;
+    price_coverage_count: number;
+    total_aum_yi: number | null;
+    flow_1d_yi: number | null;
+    flow_5d_yi: number | null;
+    flow_20d_yi: number | null;
+    inflow_count_1d: number;
+    outflow_count_1d: number;
+    inflow_count_5d: number;
+    outflow_count_5d: number;
+    inflow_count_20d: number;
+    outflow_count_20d: number;
+  };
+  families: EtfReportFamilySummary[];
+  members: EtfReportMember[];
+  highlights: string[];
+  sources: {
+    shares: string;
+    prices: string;
+  };
+}
+
 export interface ValuationChartsPayload {
   report_date: string;
   is_historical?: boolean;
@@ -290,6 +456,8 @@ export interface ValuationChartsPayload {
     cn_10y_cgb_pct: (number | null)[];
     ey_contrib: (number | null)[];
     bond_contrib: (number | null)[];
+    hs300_close?: (number | null)[];
+    milestones?: ChartMilestone[];
     latest: {
       as_of_date: string | null;
       erp_pct: string;
@@ -310,6 +478,8 @@ export interface ValuationChartsPayload {
     rate_20d_cum?: (number | null)[];
     upper_band: (number | null)[];
     lower_band: (number | null)[];
+    hs300_close?: (number | null)[];
+    milestones?: ChartMilestone[];
     latest: {
       trade_date: string | null;
       active_etf_count: number;
@@ -329,6 +499,7 @@ export interface ValuationChartsPayload {
       rate_5d_txt: string;
       rate_20d_txt: string;
     }[];
+    member_report?: EtfFlowMemberReport;
   };
   hk_trend: {
     dates: string[];
@@ -355,6 +526,8 @@ export interface ValuationChartsPayload {
     near_2: (number | null)[];
     quarter_1: (number | null)[];
     near_1: (number | null)[];
+    hs300_close?: (number | null)[];
+    milestones?: ChartMilestone[];
     latest_contracts: IfContractRow[];
   };
   national_team: {
@@ -368,6 +541,8 @@ export interface ValuationChartsPayload {
       report_period: string | null;
       disclosure_deadline: string | null;
       total_shares_yi: string;
+      total_stock_count?: number | null;
+      coverage_drop_warning?: boolean;
       common_shares_qoq_pct: number | null;
       common_shares_4q_pct: number | null;
     } | null;
@@ -393,6 +568,8 @@ export interface MacroChartsPayload {
     ceiling: (number | null)[];
     regimes: string[];
     plain_regimes: string[];
+    hs300_close?: (number | null)[];
+    milestones?: ChartMilestone[];
   };
   fx: {
     dates: string[];
@@ -422,6 +599,8 @@ export interface TapeChartsPayload {
     n_up: (number | null)[];
     n_down: (number | null)[];
     regime_plain: string[];
+    hs300_close?: (number | null)[];
+    milestones?: ChartMilestone[];
   };
   quadrant: {
     date: string;
@@ -498,10 +677,12 @@ export interface TapeChartsPayload {
 export interface SyncJobStatus {
   running: boolean;
   active_tier: string | null;
+  trigger_source?: "manual" | "auto" | string | null;
   started_at: string | null;
   last_result: {
     run_id?: string;
     tier: string;
+    trigger_source?: "manual" | "auto" | string | null;
     status: string;
     started_at?: string;
     finished_at?: string;
@@ -510,6 +691,35 @@ export interface SyncJobStatus {
     audit_alert_message?: string | null;
     steps: { name: string; status: string; elapsed_seconds: number; returncode: number }[];
   } | null;
+}
+
+export interface AutoSchedulerJob {
+  tier: string;
+  label: string;
+  schedule_text: string;
+  next_run_at: string;
+  last_triggered_at: string | null;
+}
+
+export interface AutoSchedulerStatus {
+  enabled: boolean;
+  running: boolean;
+  mode: "embedded_server" | "external_cron" | "disabled" | string;
+  timezone: string;
+  pending_tiers: string[];
+  next_run: {
+    tier: string;
+    label: string;
+    schedule_text: string;
+    scheduled_at: string;
+  } | null;
+  jobs: AutoSchedulerJob[];
+}
+
+export interface SyncStatusPayload {
+  allow_manual_sync: boolean;
+  sync_job: SyncJobStatus;
+  scheduler: AutoSchedulerStatus;
 }
 
 export interface OpsStatusPayload {
@@ -528,4 +738,138 @@ export interface OpsStatusPayload {
   };
   allow_manual_sync: boolean;
   sync_job: SyncJobStatus;
+  scheduler?: AutoSchedulerStatus;
+}
+
+export interface SectorRadarEtfRow {
+  thscode: string;
+  name: string;
+  sector_group: "tech" | "growth" | "fin_cyc" | string;
+  sector_group_label: string;
+  close: number | null;
+  ret_1d: number | null;
+  oc_ret: number | null;
+  vol20: number | null;
+  vr20: number | null;
+  vr20_z: number | null;
+  top10_wt: number | null;
+  top2_wret: number | null;
+  top2_oc: number | null;
+  top10_fall50_cnt: number | null;
+  top10_fall50_wt: number | null;
+  f1_crowd: boolean;
+  f2_leader: boolean;
+  f3_exhaust: boolean;
+  f5b_l3_pen: boolean;
+  score_t0: number;
+  sh_chg_1d: number | null;
+  sh_chg_2d: number | null;
+  sh_chg_5d: number | null;
+  sh_5d_z: number | null;
+  prem_pct: number | null;
+  prem_chg_1d: number | null;
+  c_vol: boolean;
+  c_sh_in: boolean;
+  c_prem_surge: boolean;
+  crowd_no_rz_score: number;
+  f4_redeem: boolean;
+  top4_rz_z: number | null;
+  top4_rz_bal_z: number | null;
+  c_rz_bal: boolean;
+  f5a_margin: boolean;
+  crowd_z: number | null;
+  score_preopen: number;
+  stage: string;
+  data_completeness: string;
+  alert_level: string;
+  alert_label: string;
+  alert_badge_class: string;
+  rationale: string;
+}
+
+export interface SectorDeclinerTop50Row {
+  rank: number;
+  thscode: string;
+  stock_name: string;
+  ret_1d: number | null;
+  oc_ret: number | null;
+  amount_yi: number | null;
+  hit_etfs: { thscode: string; name: string }[];
+}
+
+export interface SectorRadarPayload {
+  has_data: boolean;
+  report_date: string | null;
+  is_historical?: boolean;
+  stage: string;
+  stage_label: string;
+  data_completeness: string;
+  completeness_label: string;
+  macro_gate: {
+    mode: string;
+    label: string;
+    badge_class: string;
+    l1_regime: string | null;
+    hs300_pe_pct_5y: number | null;
+    hs300_regime: string | null;
+    hsi_structure: string | null;
+    plain_note: string;
+  };
+  summary_counts: {
+    red_blackswan: number;
+    red_crowd: number;
+    orange_crowd: number;
+    yellow: number;
+    pullback_release: number;
+    low_crowd_uptrend: number;
+    green: number;
+    total: number;
+  };
+  etfs: SectorRadarEtfRow[];
+  decliner_top50: SectorDeclinerTop50Row[];
+  compliance: {
+    source: string;
+    principle: string;
+    disclaimer: string;
+  };
+}
+
+export interface SectorRadarHoldingRow {
+  stock_code: string;
+  stock_name: string;
+  rank: number;
+  report_end: string;
+  effective_date: string;
+  hold_ratio: number;
+  drifted_weight: number;
+  ret_1d: number | null;
+  oc_ret: number | null;
+  amount_yi: number | null;
+  rz_bal_z: number | null;
+  in_fall50: boolean;
+}
+
+export interface SectorRadarDetailPayload {
+  found: boolean;
+  thscode: string;
+  name: string;
+  sector_group: string;
+  sector_group_label: string;
+  report_date: string | null;
+  alert_level: string;
+  alert_label: string;
+  rationale: string;
+  history: {
+    dates: (string | null)[];
+    close: (number | null)[];
+    ret_1d: (number | null)[];
+    vr20: (number | null)[];
+    sh_chg_5d: (number | null)[];
+    top4_rz_bal_z: (number | null)[];
+    crowd_z: (number | null)[];
+    crowd_no_rz_score: number[];
+    alert_level: string[];
+    alert_label: string[];
+  };
+  holdings: SectorRadarHoldingRow[];
 }

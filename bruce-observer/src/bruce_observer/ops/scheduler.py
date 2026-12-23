@@ -25,7 +25,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -34,13 +34,110 @@ from bruce_observer.config import AppConfig, contains_secret_leak, load_config, 
 from bruce_observer.db import BruceDB
 from bruce_observer.engines.l2_checkup import list_audit_records
 
-VALID_TIERS: tuple[str, ...] = ("daily", "weekly", "biweekly")
+VALID_TIERS: tuple[str, ...] = ("daily", "sector_evening", "sector_preopen", "weekly", "biweekly")
+RUNNABLE_TIERS: tuple[str, ...] = (*VALID_TIERS, "all")
 
 LAUNCHD_LABELS: dict[str, str] = {
     "daily": "com.bruceobserver.daily",
+    "sector_evening": "com.bruceobserver.sector_evening",
+    "sector_preopen": "com.bruceobserver.sector_preopen",
     "weekly": "com.bruceobserver.weekly",
     "biweekly": "com.bruceobserver.biweekly",
 }
+
+
+@dataclass(frozen=True)
+class ScheduleRule:
+    tier: str
+    label: str
+    schedule_text: str
+    hour: int
+    minute: int
+    weekdays: tuple[int, ...] | None = None  # Python weekday(): Mon=0..Sun=6
+    month_days: tuple[int, ...] | None = None
+
+
+AUTO_SCHEDULE_RULES: tuple[ScheduleRule, ...] = (
+    ScheduleRule(
+        tier="sector_preopen",
+        label="盘前终审（重仓两融+份额补漏）",
+        schedule_text="工作日 08:50",
+        hour=8,
+        minute=50,
+        weekdays=(0, 1, 2, 3, 4),
+    ),
+    ScheduleRule(
+        tier="daily",
+        label="盘后主同步（全市场+行业雷达初筛）",
+        schedule_text="工作日 16:30",
+        hour=16,
+        minute=30,
+        weekdays=(0, 1, 2, 3, 4),
+    ),
+    ScheduleRule(
+        tier="sector_evening",
+        label="晚间清算（ETF份额+净值+港股）",
+        schedule_text="工作日 21:30",
+        hour=21,
+        minute=30,
+        weekdays=(0, 1, 2, 3, 4),
+    ),
+    ScheduleRule(
+        tier="weekly",
+        label="周度宏观（资金面+利率+汇率）",
+        schedule_text="每周六 10:00",
+        hour=10,
+        minute=0,
+        weekdays=(5,),
+    ),
+    ScheduleRule(
+        tier="biweekly",
+        label="双周结构（估值+宽基ETF+国家队+季报重仓）",
+        schedule_text="每月 1 / 15 / 28 日 10:30",
+        hour=10,
+        minute=30,
+        month_days=(1, 15, 28),
+    ),
+)
+
+
+def rule_matches_minute(rule: ScheduleRule, dt: datetime) -> bool:
+    """判断给定本地时间（精确到分钟）是否命中定时规则。"""
+    if dt.hour != rule.hour or dt.minute != rule.minute:
+        return False
+    if rule.weekdays is not None and dt.weekday() not in rule.weekdays:
+        return False
+    if rule.month_days is not None and dt.day not in rule.month_days:
+        return False
+    return True
+
+
+def get_due_schedule_tiers(now_dt: datetime) -> list[str]:
+    """返回当前时刻（精确到分钟）应自动触发的所有定时层级列表。"""
+    return [rule.tier for rule in AUTO_SCHEDULE_RULES if rule_matches_minute(rule, now_dt)]
+
+
+def compute_next_run_at(rule: ScheduleRule, now_dt: datetime) -> datetime:
+    """计算指定规则在 `now_dt` 之后的下一次严格触发时间（保留原时区）。"""
+    base_day = now_dt.date()
+    for offset in range(0, 40):
+        cand_date = base_day + timedelta(days=offset)
+        if rule.weekdays is not None and cand_date.weekday() not in rule.weekdays:
+            continue
+        if rule.month_days is not None and cand_date.day not in rule.month_days:
+            continue
+        cand_dt = datetime(
+            cand_date.year,
+            cand_date.month,
+            cand_date.day,
+            rule.hour,
+            rule.minute,
+            0,
+            tzinfo=now_dt.tzinfo,
+        )
+        if cand_dt > now_dt:
+            return cand_dt
+    return now_dt + timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -150,10 +247,34 @@ def get_tier_steps(tier: str) -> tuple[PipelineStepSpec, ...]:
         return (
             PipelineStepSpec(
                 "sync_daily_l3_derivs",
-                ("sync", "--scope", "l3,futures,options,l2_daily", "--days", "30", "--etf-days", "5"),
+                ("sync", "--scope", "l3,futures,options,l2_daily,sector_t0", "--days", "30", "--etf-days", "5"),
             ),
             PipelineStepSpec("calc_l3", ("calc", "--layer", "l3")),
             PipelineStepSpec("calc_l2_if", ("calc", "--layer", "l2")),
+            PipelineStepSpec(
+                "calc_sector_t0",
+                ("calc", "--layer", "sector_radar", "--stage", "t0_close", "--days", "15"),
+            ),
+            PipelineStepSpec("export_etf_report", ("etf-report",)),
+            PipelineStepSpec("publish_web", ("publish-web",)),
+        )
+    if t == "sector_evening":
+        return (
+            PipelineStepSpec("sync_sector_evening", ("sync", "--scope", "sector_evening")),
+            PipelineStepSpec("calc_l2_hk", ("calc", "--layer", "l2")),
+            PipelineStepSpec(
+                "calc_sector_evening",
+                ("calc", "--layer", "sector_radar", "--stage", "t0_evening", "--days", "15"),
+            ),
+            PipelineStepSpec("publish_web", ("publish-web",)),
+        )
+    if t == "sector_preopen":
+        return (
+            PipelineStepSpec("sync_sector_preopen", ("sync", "--scope", "sector_preopen")),
+            PipelineStepSpec(
+                "calc_sector_preopen",
+                ("calc", "--layer", "sector_radar", "--stage", "t1_preopen", "--days", "15"),
+            ),
             PipelineStepSpec("publish_web", ("publish-web",)),
         )
     if t == "weekly":
@@ -164,12 +285,30 @@ def get_tier_steps(tier: str) -> tuple[PipelineStepSpec, ...]:
         )
     if t == "biweekly":
         return (
-            PipelineStepSpec("sync_l2_structure", ("sync", "--scope", "l2", "--etf-days", "20")),
+            PipelineStepSpec("sync_l2_structure", ("sync", "--scope", "l2,sector_holdings", "--etf-days", "20")),
             PipelineStepSpec("calc_l2", ("calc", "--layer", "l2")),
             PipelineStepSpec("l2_checkup", ("checkup",)),
+            PipelineStepSpec("export_etf_report", ("etf-report",)),
             PipelineStepSpec("publish_web", ("publish-web",)),
         )
-    raise ValueError(f"不支持的调度层级: {tier!r}，可选：{VALID_TIERS}")
+    if t == "all":
+        return (
+            PipelineStepSpec(
+                "sync_all_sources",
+                ("sync", "--scope", "l3,futures,options,l1,l2,sector_all", "--days", "30", "--etf-days", "10"),
+            ),
+            PipelineStepSpec("calc_l1", ("calc", "--layer", "l1")),
+            PipelineStepSpec("calc_l2", ("calc", "--layer", "l2")),
+            PipelineStepSpec("calc_l3", ("calc", "--layer", "l3")),
+            PipelineStepSpec(
+                "calc_sector_radar",
+                ("calc", "--layer", "sector_radar", "--stage", "auto", "--days", "20"),
+            ),
+            PipelineStepSpec("l2_checkup", ("checkup",)),
+            PipelineStepSpec("export_etf_report", ("etf-report",)),
+            PipelineStepSpec("publish_web", ("publish-web",)),
+        )
+    raise ValueError(f"不支持的调度层级: {tier!r}，可选：{RUNNABLE_TIERS}")
 
 
 def _resolve_bruce_bin(cfg: AppConfig) -> Path:
@@ -241,8 +380,8 @@ def run_tiered_pipeline(
     jsonl_path = eff_log_dir / "pipeline_runs.jsonl"
     lock_path = eff_log_dir / ".bruce_pipeline.lock"
 
-    # 日频流水线在周末自动跳过（除非 --force）
-    if t_norm == "daily" and started.weekday() >= 5 and not force:
+    # 工作日流水线（16:30/21:30/08:50）在周末自动跳过（除非 --force）
+    if t_norm in ("daily", "sector_evening", "sector_preopen") and started.weekday() >= 5 and not force:
         finished = datetime.now(tz)
         summary = PipelineRunSummary(
             run_id=run_id,
@@ -354,8 +493,8 @@ def run_tiered_pipeline(
                 audit_alert = True
                 audit_msg = "本轮更新检测到 L2 四句话审计记录触发自动失效，请人工复核后运行 `bruce checkup --commit-audit` 重签"
 
-        # 若为双周/日频实跑，顺带核验当前 DB 中是否有待人工复核重签的审计缺口
-        if not dry_run and cfg.bruce_duckdb_path.exists() and t_norm in ("biweekly", "daily"):
+        # 若为双周/日频/全量实跑，顺带核验当前 DB 中是否有待人工复核重签的审计缺口
+        if not dry_run and cfg.bruce_duckdb_path.exists() and t_norm in ("biweekly", "daily", "all"):
             try:
                 with BruceDB(cfg, attach_market=False, auto_migrate=False, read_only=True) as db:
                     need_att, att_reason = _check_audit_attention_from_db(db)
@@ -441,6 +580,12 @@ def build_launchd_plist_dict(tier: str, config: AppConfig | None = None) -> dict
         intervals: list[dict[str, int]] = [
             {"Weekday": wd, "Hour": 16, "Minute": 30} for wd in (1, 2, 3, 4, 5)
         ]
+    elif t == "sector_evening":
+        # 每个工作日（周一 1 ~ 周五 5）21:30 晚间清算（份额+净值+港股）
+        intervals = [{"Weekday": wd, "Hour": 21, "Minute": 30} for wd in (1, 2, 3, 4, 5)]
+    elif t == "sector_preopen":
+        # 每个工作日（周一 1 ~ 周五 5）08:50 盘前终审（两融+补漏份额）
+        intervals = [{"Weekday": wd, "Hour": 8, "Minute": 50} for wd in (1, 2, 3, 4, 5)]
     elif t == "weekly":
         # 每周六（Weekday=6）10:00
         intervals = [{"Weekday": 6, "Hour": 10, "Minute": 0}]
@@ -564,6 +709,7 @@ def collect_system_health(
         ("L2", "验证三·恒指恒科趋势", "calc_l2_hk_trend_daily", "trade_date", "trade_date", 7),
         ("L3", "全市场微观结构", "calc_l3_market_daily", "trade_date", "trade_date", 7),
         ("L3", "300/500期权PCR", "calc_l3_options_pcr_daily", "trade_date", "trade_date", 7),
+        ("L3.5", "行业ETF拥挤雷达", "calc_sector_radar_daily", "trade_date", "trade_date", 7),
     ]
 
     existing_tables = {

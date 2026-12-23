@@ -1094,11 +1094,13 @@ def clean_etf_shares_series(
     ex_divs = ex_dividend_dates or set()
     cleaned: list[EtfShareCleanedRow] = []
     auto_cum_factor = 1.0
+    carried_explicit = 1.0
 
     for idx, row in enumerate(ordered):
-        explicit_factor = float(row.split_adj_factor) if (row.split_adj_factor and row.split_adj_factor > 0) else 1.0
+        raw_explicit = float(row.split_adj_factor) if (row.split_adj_factor and row.split_adj_factor > 0) else 1.0
         if idx == 0:
-            eff_factor = explicit_factor * auto_cum_factor
+            carried_explicit = raw_explicit
+            eff_factor = carried_explicit * auto_cum_factor
             adj = row.raw_shares * eff_factor
             cleaned.append(
                 EtfShareCleanedRow(
@@ -1117,31 +1119,40 @@ def clean_etf_shares_series(
 
         prev_raw = ordered[idx - 1]
         prev_clean = cleaned[-1]
-        prev_explicit = float(prev_raw.split_adj_factor) if (prev_raw.split_adj_factor and prev_raw.split_adj_factor > 0) else 1.0
+        prev_carried = carried_explicit
 
         is_anom = False
         reason: str | None = None
         exclude = False
 
-        if abs(explicit_factor - prev_explicit) > 1e-9:
+        # 区分“真实显式拆分”与“增量同步新行默认写入 split_adj_factor=1.0（尚未继承历史拆分因子）”
+        explicit_changed = abs(raw_explicit - prev_carried) > 1e-9
+        if explicit_changed and abs(raw_explicit - 1.0) <= 1e-9 and abs(prev_carried - 1.0) > 1e-9:
+            raw_ratio_chk = row.raw_shares / prev_raw.raw_shares
+            ratio_if_explicit = (row.raw_shares * raw_explicit) / (prev_raw.raw_shares * prev_carried)
+            if abs(raw_ratio_chk - 1.0) < abs(ratio_if_explicit - 1.0):
+                explicit_changed = False
+
+        if explicit_changed:
             # 显式标注了拆分/合并调整因子（如 1 拆 2：1.0 → 0.5）
-            eff_factor = explicit_factor * auto_cum_factor
+            carried_explicit = raw_explicit
+            eff_factor = carried_explicit * auto_cum_factor
             adj = row.raw_shares * eff_factor
             rate = (adj / prev_clean.adjusted_shares - 1.0) if prev_clean.adjusted_shares > 0 else None
             is_anom = True
-            reason = f"split_event(explicit_factor={explicit_factor:g})"
+            reason = f"split_event(explicit_factor={carried_explicit:g})"
         else:
             raw_ratio = row.raw_shares / prev_raw.raw_shares
             matched_split = _match_standard_split_ratio(raw_ratio, tol=split_ratio_tol)
             if matched_split is not None:
                 auto_cum_factor /= matched_split
-                eff_factor = explicit_factor * auto_cum_factor
+                eff_factor = carried_explicit * auto_cum_factor
                 adj = row.raw_shares * eff_factor
                 rate = (adj / prev_clean.adjusted_shares - 1.0) if prev_clean.adjusted_shares > 0 else None
                 is_anom = True
                 reason = f"split_event(auto_{matched_split:g}x)"
             else:
-                eff_factor = explicit_factor * auto_cum_factor
+                eff_factor = carried_explicit * auto_cum_factor
                 adj = row.raw_shares * eff_factor
                 rate = (adj / prev_clean.adjusted_shares - 1.0) if prev_clean.adjusted_shares > 0 else None
                 if rate is not None and abs(rate) > jump_anomaly_threshold:

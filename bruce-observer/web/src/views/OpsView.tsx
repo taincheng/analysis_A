@@ -1,31 +1,49 @@
 import { useState } from "react";
-import { Database, Play, RefreshCw } from "lucide-react";
+import { Clock, Database, Play, RefreshCw } from "lucide-react";
 import { api, ApiError } from "../api/client";
-import type { OpsStatusPayload } from "../api/types";
+import type { OpsStatusPayload, SyncTierKey } from "../api/types";
 
 interface OpsViewProps {
   data: OpsStatusPayload;
   onRefresh: () => void;
 }
 
-const SYNC_TIERS: { tier: "daily" | "weekly" | "biweekly"; title: string; desc: string; schedule: string }[] = [
+const SYNC_TIERS: { tier: SyncTierKey; title: string; desc: string; schedule: string }[] = [
+  {
+    tier: "all",
+    title: "一键全部同步（全层全量）",
+    desc: "顺序拉取全市场盘面、期货期权、宏观资金面、估值与宽基ETF、18只行业雷达全部数据并重算发布",
+    schedule: "随时按需手动一键触发（忽略周末跳过保护）",
+  },
   {
     tier: "daily",
-    title: "同步今日盘面与期货期权",
-    desc: "更新全市场个股涨跌、成交额、沪深300股指期货与300/500期权情绪",
-    schedule: "建议每个交易日 16:30 自动执行",
+    title: "16:30 盘后主同步（全市场 + 行业雷达初筛）",
+    desc: "更新全市场个股、期货、期权、宽基ETF/港股及 18 只行业 ETF 盘后初筛",
+    schedule: "服务端默认每个工作日 16:30 自动执行",
+  },
+  {
+    tier: "sector_evening",
+    title: "21:30 行业雷达晚间清算（份额 + 净值 + 港股）",
+    desc: "拉取当日上深交所官方 ETF 份额、净值快照与港股收盘，更新晚间无两融拥挤预警",
+    schedule: "服务端默认每个工作日 21:30 自动执行",
+  },
+  {
+    tier: "sector_preopen",
+    title: "08:50 行业雷达盘前终审（重仓两融 + 补漏份额）",
+    desc: "拉取前一交易日重仓股两融明细并补全份额，生成完整综合拥挤 Z 与 6/6 熔断终审",
+    schedule: "服务端默认每个工作日 08:50 自动执行",
   },
   {
     tier: "weekly",
     title: "同步宏观资金与利率汇率",
     desc: "更新 DR007、央行逆回购、10年国债、中美利差与离岸人民币",
-    schedule: "建议每周六 10:00 自动执行",
+    schedule: "服务端默认每周六 10:00 自动执行",
   },
   {
     tier: "biweekly",
-    title: "同步估值、宽基 ETF 与港股",
-    desc: "更新全A估值、股债性价比、19只宽基ETF份额、国家队与恒指恒科",
-    schedule: "建议每月 1 / 15 / 28 日 10:30 自动执行",
+    title: "同步估值、宽基 ETF、港股与季报重仓",
+    desc: "更新全A估值、股债性价比、19只宽基ETF份额、国家队、恒指恒科与18只行业ETF季报重仓",
+    schedule: "服务端默认每月 1 / 15 / 28 日 10:30 自动执行",
   },
 ];
 
@@ -34,7 +52,7 @@ export function OpsView({ data, onRefresh }: OpsViewProps) {
   const [forceWeekend, setForceWeekend] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  const handleSync = async (tier: "daily" | "weekly" | "biweekly") => {
+  const handleSync = async (tier: SyncTierKey) => {
     setTriggering(tier);
     setMsg(null);
     try {
@@ -51,7 +69,7 @@ export function OpsView({ data, onRefresh }: OpsViewProps) {
     }
   };
 
-  const { audit, health, storage, sync_job } = data;
+  const { audit, health, storage, sync_job, scheduler } = data;
 
   return (
     <div className="view-stack">
@@ -59,7 +77,7 @@ export function OpsView({ data, onRefresh }: OpsViewProps) {
         <div>
           <h1 style={{ fontFamily: "var(--font-serif)", fontSize: 22 }}>数据更新状态与复盘观察纪要</h1>
           <p className="card-guide" style={{ marginTop: 2 }}>
-            核对 9 项基础数据是否及时更新、查阅纪律化复盘记录，或手动触发一次数据同步
+            核对 10 项基础数据是否及时更新、查阅纪律化复盘记录，或手动触发一次数据同步
           </p>
         </div>
         <button type="button" className="pill-btn" onClick={onRefresh}>
@@ -69,7 +87,7 @@ export function OpsView({ data, onRefresh }: OpsViewProps) {
       </div>
 
       {/* 本期市场观察纪要 */}
-      <section className="card stagger stagger-1">
+      <section className="card stagger stagger-1" id="sec-ops-audit">
         <div className="card-header">
           <div>
             <h2 className="card-title">{data.is_historical ? `${data.report_date} 历史观察纪要快照` : "本期市场观察纪要"}</h2>
@@ -255,15 +273,82 @@ export function OpsView({ data, onRefresh }: OpsViewProps) {
         </section>
       </div>
 
-      {/* 9 项核心数据更新明细 */}
+      {/* 服务端内置定时自动同步任务面板 */}
+      {scheduler && (
+        <section className="card stagger stagger-2">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">
+                <Clock size={15} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+                服务端定时自动同步计划（{scheduler.timezone}）
+              </h2>
+              <p className="card-guide">
+                {scheduler.enabled && scheduler.running
+                  ? scheduler.next_run
+                    ? `后台定时调度器已随服务自动启动，下次触发：${scheduler.next_run.scheduled_at}（${scheduler.next_run.label}）`
+                    : "后台定时调度器运行中，到点自动拉数并刷新展示库"
+                  : scheduler.mode === "external_cron"
+                    ? "当前为只读 Web 容器模式，定时同步由独立的 scheduler 容器自动托管"
+                    : "当前已通过配置关闭内嵌定时调度（可设置 BRUCE_WEB_AUTO_SCHEDULE=true 开启）"}
+              </p>
+            </div>
+            <span
+              className={`badge ${
+                scheduler.enabled && scheduler.running
+                  ? "badge-ok"
+                  : scheduler.mode === "external_cron"
+                    ? "badge-info"
+                    : "badge-na"
+              }`}
+            >
+              {scheduler.enabled && scheduler.running
+                ? "自动定时运行中"
+                : scheduler.mode === "external_cron"
+                  ? "外部容器托管"
+                  : "已关闭"}
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>定时任务</th>
+                  <th>触发周期</th>
+                  <th>下次自动触发</th>
+                  <th>最近自动执行</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scheduler.jobs.map((job) => (
+                  <tr
+                    key={job.tier}
+                    className={scheduler.next_run?.tier === job.tier ? "row-highlight" : undefined}
+                  >
+                    <td style={{ fontWeight: 600, color: "var(--ink)" }}>{job.label}</td>
+                    <td className="num">{job.schedule_text}</td>
+                    <td className="num" style={{ fontWeight: 600 }}>
+                      {job.next_run_at}
+                    </td>
+                    <td className="num" style={{ color: "var(--ink-muted)" }}>
+                      {job.last_triggered_at ?? "本次启动后尚未到点"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* 10 项核心数据更新明细 */}
       {health && (
         <section className="card stagger stagger-3">
           <div className="card-header">
             <div>
               <h2 className="card-title">
                 {data.is_historical
-                  ? `截至 ${data.report_date} 的 9 项基础数据时效快照`
-                  : "9 项基础数据新鲜度明细"}
+                  ? `截至 ${data.report_date} 的 10 项基础数据时效快照`
+                  : "10 项基础数据新鲜度明细"}
               </h2>
               <p className="card-guide">{health.summary_note}</p>
             </div>

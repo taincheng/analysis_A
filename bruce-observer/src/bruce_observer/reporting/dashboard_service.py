@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -38,6 +39,7 @@ from bruce_observer.reporting.cockpit_analytics import (
     _sanitize_offline_text,
     build_benchmark_strip,
     build_cross_layer_insights,
+    build_investor_briefing,
     build_l2_trigger_proximity,
     build_plain_audit_memo,
     build_plain_checkup_items,
@@ -51,6 +53,7 @@ from bruce_observer.reporting.cockpit_analytics import (
     translate_tape_regime,
     translate_val_rate_label,
 )
+from bruce_observer.reporting.etf_report import compute_etf_flow_report
 
 COMPLIANCE_NOTICE: dict[str, str] = {
     "source": "同花顺金融数据 API 及公开市场统计",
@@ -66,6 +69,97 @@ RANGE_DAYS_MAP: dict[str, int | None] = {
     "5y": 1830,
     "all": None,
 }
+
+MARKET_MILESTONES: tuple[tuple[str, str], ...] = (
+    ("2024-09-24", "9·24政策组合拳"),
+    ("2025-01-10", "央行暂停买债"),
+    ("2025-04-08", "汇率7.43弱点"),
+    ("2025-05-07", "降准降息转松"),
+    ("2025-12-25", "人民币破7.0"),
+)
+
+
+def _load_hs300_series(db: BruceDB, report_date: date | None) -> tuple[list[date], list[float]]:
+    """加载严格截止于 report_date 的沪深 300 收盘价序列，供各二级走势图叠加复盘对照。"""
+    if not _table_exists(db, "raw_index_daily"):
+        return [], []
+    sql = "SELECT trade_date, close FROM raw_index_daily WHERE thscode = '000300.SH' AND close IS NOT NULL AND close > 0"
+    params: list[Any] = []
+    if report_date is not None:
+        sql += " AND trade_date <= ?"
+        params.append(report_date)
+    sql += " ORDER BY trade_date ASC"
+    rows = db.conn.execute(sql, params).fetchall()
+    dts: list[date] = []
+    vals: list[float] = []
+    for r in rows:
+        dt_obj = r[0].date() if isinstance(r[0], datetime) else (r[0] if isinstance(r[0], date) else date.fromisoformat(str(r[0])[:10]))
+        dts.append(dt_obj)
+        vals.append(round(float(r[1]), 2))
+    return dts, vals
+
+
+def _align_hs300_to_dates(
+    target_dates: list[str],
+    hs_dates: list[date],
+    hs_closes: list[float],
+    *,
+    max_stale_days: int = 10,
+) -> list[float | None]:
+    """将沪深 300 收盘价按不超前（<= target_date）规则对齐到任意图表的日期轴。"""
+    if not target_dates or not hs_dates:
+        return [None] * len(target_dates)
+    import bisect
+
+    aligned: list[float | None] = []
+    for ds in target_dates:
+        if not ds:
+            aligned.append(None)
+            continue
+        try:
+            dt_obj = date.fromisoformat(ds[:10])
+        except ValueError:
+            aligned.append(None)
+            continue
+        pos = bisect.bisect_right(hs_dates, dt_obj) - 1
+        if pos >= 0 and (dt_obj - hs_dates[pos]).days <= max_stale_days:
+            aligned.append(hs_closes[pos])
+        else:
+            aligned.append(None)
+    return aligned
+
+
+def _filter_milestones_for_dates(
+    target_dates: list[str],
+    eff_report_date: date,
+) -> list[dict[str, str]]:
+    """筛选落入当前图表时间范围且不晚于报告截点的历史关键节点，并吸附到最近的类目轴日期。"""
+    clean_dts = [d for d in target_dates if d]
+    if len(clean_dts) < 2:
+        return []
+    import bisect
+
+    min_s, max_s = clean_dts[0], clean_dts[-1]
+    cap_s = min(max_s, eff_report_date.isoformat())
+    out: list[dict[str, str]] = []
+    seen_axis: set[str] = set()
+    for ms_dt, label in MARKET_MILESTONES:
+        if ms_dt < min_s or ms_dt > cap_s:
+            continue
+        pos = bisect.bisect_left(clean_dts, ms_dt)
+        cand: str | None = None
+        if pos < len(clean_dts):
+            d_hi = clean_dts[pos]
+            if abs((date.fromisoformat(d_hi) - date.fromisoformat(ms_dt)).days) <= 7:
+                cand = d_hi
+        if cand is None and pos > 0:
+            d_lo = clean_dts[pos - 1]
+            if abs((date.fromisoformat(ms_dt) - date.fromisoformat(d_lo)).days) <= 7:
+                cand = d_lo
+        if cand and cand not in seen_axis:
+            seen_axis.add(cand)
+            out.append({"date": cand, "orig_date": ms_dt, "label": label})
+    return out
 
 
 def _clean_float(val: Any, digits: int | None = None) -> float | None:
@@ -147,6 +241,7 @@ def list_available_dates(db: BruceDB, *, limit: int = 260) -> dict[str, Any]:
         ("calc_l1_environment", "as_of_date"),
         ("calc_l2_if_basis_daily", "trade_date"),
         ("calc_l3_options_pcr_daily", "trade_date"),
+        ("calc_sector_radar_daily", "trade_date"),
     ):
         if _table_exists(db, tbl):
             queries.append(f"SELECT DISTINCT CAST({col} AS DATE) AS dt FROM {tbl} WHERE {col} IS NOT NULL")
@@ -224,12 +319,23 @@ def _load_core_frames(
             raw_regime = str(last["breadth_spread_trin_regime"])
             plain_regime = translate_tape_regime(raw_regime)
             if univ == "sh_sz":
+                prev_br = _clean_float(prev["breadth"]) if (prev is not None and pd.notna(prev["breadth"])) else None
+                prev_sp = (
+                    _clean_float(prev["amount_price_spread"])
+                    if (prev is not None and pd.notna(prev["amount_price_spread"]))
+                    else None
+                )
                 l3_sh_raw = {
                     "trade_date": dt_val,
                     "breadth": br,
+                    "prev_breadth": prev_br,
+                    "breadth_d1": (br - prev_br) if (br is not None and prev_br is not None) else None,
                     "amount_price_spread": sp_val,
+                    "prev_spread": prev_sp,
+                    "spread_d1": (sp_val - prev_sp) if (sp_val is not None and prev_sp is not None) else None,
                     "vol_ratio_20d": vr20,
                     "total_amount_yi": amt_yi,
+                    "avg_amount_20d_yi": (amt_yi / vr20) if (vr20 is not None and vr20 > 0) else None,
                     "regime": raw_regime,
                     "regime_plain": plain_regime,
                     "quadrant": _describe_vol_breadth_quadrant(vr20, br),
@@ -758,15 +864,6 @@ def get_overview_payload(
     eff_report_date: date = core["eff_report_date"]
 
     snapshot = build_checkup_snapshot_from_db(db, c, checkup_date=report_date)
-    checkup_items = build_plain_checkup_items(
-        snapshot,
-        val_row=core["val_raw_latest"],
-        erp_row=core["erp_raw_latest"],
-        nt_row=core["nt_raw_latest"],
-        latest_if_rows=core["latest_if_rows"],
-        etf_row=core["etf_raw_latest"],
-        hk_row=core["hk_raw_latest"],
-    )
     consensus_plain_label, consensus_badge_class = CONSENSUS_PLAIN_MAP.get(
         snapshot.consensus_status, (snapshot.consensus_status, "badge-na")
     )
@@ -798,6 +895,16 @@ def get_overview_payload(
         etf_row=core["etf_raw_latest"],
         hk_row=core["hk_raw_latest"],
         cfg=c,
+    )
+    checkup_items = build_plain_checkup_items(
+        snapshot,
+        val_row=core["val_raw_latest"],
+        erp_row=core["erp_raw_latest"],
+        nt_row=core["nt_raw_latest"],
+        latest_if_rows=core["latest_if_rows"],
+        etf_row=core["etf_raw_latest"],
+        hk_row=core["hk_raw_latest"],
+        l2_proximity=l2_proximity,
     )
     cross_layer_insights = build_cross_layer_insights(
         l1_raw=core["l1_raw_latest"],
@@ -869,6 +976,34 @@ def get_overview_payload(
         for r in audit_history
     ]
 
+    research_baselines = load_research_baselines(
+        c,
+        l1_regime=core["l1_raw_latest"]["overall_regime"] if core["l1_raw_latest"] else None,
+        snapshot=snapshot,
+        l3_sh_raw=core["l3_sh_raw"],
+    )
+    briefing = build_investor_briefing(
+        l1_data=core["l1_data"],
+        l1_raw=core["l1_raw_latest"],
+        snapshot=snapshot,
+        checkup_plain_items=checkup_items,
+        l2_proximity=l2_proximity,
+        val_row=core["val_raw_latest"],
+        erp_row=core["erp_raw_latest"],
+        nt_row=core["nt_raw_latest"],
+        if_primary=if_primary,
+        etf_row=core["etf_raw_latest"],
+        etf_family_rows=core["etf_family_rows"],
+        hk_row=core["hk_raw_latest"],
+        l3_sh_summary=core["l3_latest_map"].get("sh_sz"),
+        l3_sh_raw=core["l3_sh_raw"],
+        pcr_latest_cards=core["pcr_latest_cards"],
+        audit_history_rows=audit_history_rows,
+        research_baselines=research_baselines,
+        report_date=eff_report_date,
+        is_historical=core["is_historical"],
+    )
+
     as_of_lags = {
         "funding": _compute_lag_meta(core["l1_as_of"], eff_report_date, warn_days=7, danger_days=12),
         "tape": _compute_lag_meta(core["l3_as_of"], eff_report_date, warn_days=1, danger_days=4),
@@ -884,6 +1019,7 @@ def get_overview_payload(
         "is_historical": core["is_historical"],
         "compliance": COMPLIANCE_NOTICE,
         "plain_summary": plain_summary,
+        "briefing": briefing,
         "benchmark_strip": benchmark_strip,
         "insights": cross_layer_insights,
         "checkup": {
@@ -928,11 +1064,13 @@ def get_valuation_charts_payload(
     """构建「估值与大资金」页签的全部 ECharts 交互图表时序与明细数据。"""
     c = cfg or load_config()
     core = _load_core_frames(db, c, report_date)
+    hs_dates, hs_closes = _load_hs300_series(db, core["eff_report_date"])
 
     # 1. ERP 股债性价比
     df_erp = _slice_df_by_range(core["df_erp"], "as_of_date", range_key)
+    erp_dates = [_fmt_date(v) or "" for v in df_erp["as_of_date"]] if not df_erp.empty else []
     erp_payload = {
-        "dates": [_fmt_date(v) for v in df_erp["as_of_date"]] if not df_erp.empty else [],
+        "dates": erp_dates,
         "erp_pct": [_clean_float(v, 2) for v in df_erp["erp_pct"]] if not df_erp.empty else [],
         "mean_pct": [_clean_float(v, 2) for v in df_erp["erp_mean_pct"]] if not df_erp.empty else [],
         "upper_band": [_clean_float(v, 2) for v in df_erp["erp_upper_2sigma_pct"]] if not df_erp.empty else [],
@@ -941,6 +1079,8 @@ def get_valuation_charts_payload(
         "cn_10y_cgb_pct": [_clean_float(v, 2) for v in df_erp["cn_10y_cgb_pct"]] if not df_erp.empty else [],
         "ey_contrib": [_clean_float(v, 2) for v in df_erp["ey_contribution_pp"]] if not df_erp.empty else [],
         "bond_contrib": [_clean_float(v, 2) for v in df_erp["bond_contribution_pp"]] if not df_erp.empty else [],
+        "hs300_close": _align_hs300_to_dates(erp_dates, hs_dates, hs_closes),
+        "milestones": _filter_milestones_for_dates(erp_dates, core["eff_report_date"]),
         "latest": core["erp_latest"],
     }
 
@@ -957,8 +1097,9 @@ def get_valuation_charts_payload(
         df_etf_full["pace_20d_5d_eq"] = None
         df_etf_full["cum_20d"] = None
     df_etf = _slice_df_by_range(df_etf_full, "trade_date", range_key)
+    etf_dates = [_fmt_date(v) or "" for v in df_etf["trade_date"]] if not df_etf.empty else []
     etf_payload = {
-        "dates": [_fmt_date(v) for v in df_etf["trade_date"]] if not df_etf.empty else [],
+        "dates": etf_dates,
         "rate_5d": [
             _clean_float(float(v) * 100.0 if pd.notna(v) else None, 2) for v in df_etf["rate_5d_smooth"]
         ]
@@ -984,6 +1125,8 @@ def get_valuation_charts_payload(
         ]
         if not df_etf.empty
         else [],
+        "hs300_close": _align_hs300_to_dates(etf_dates, hs_dates, hs_closes),
+        "milestones": _filter_milestones_for_dates(etf_dates, core["eff_report_date"]),
         "latest": core["etf_raw_latest"],
         "families": [
             {
@@ -998,6 +1141,7 @@ def get_valuation_charts_payload(
             }
             for r in core["etf_family_rows"]
         ],
+        "member_report": compute_etf_flow_report(db, report_date=core["eff_report_date"]),
     }
 
     # 3. 港股风向标
@@ -1040,6 +1184,8 @@ def get_valuation_charts_payload(
         "near_2": if_roles["near_2"],
         "quarter_1": if_roles["quarter_1"],
         "near_1": if_roles["near_1"],
+        "hs300_close": _align_hs300_to_dates(if_dates, hs_dates, hs_closes),
+        "milestones": _filter_milestones_for_dates(if_dates, core["eff_report_date"]),
         "latest_contracts": core["latest_if_rows"],
     }
 
@@ -1085,6 +1231,7 @@ def get_macro_charts_payload(
     """构建「资金面与利率」页签的全部 ECharts 交互图表数据。"""
     c = cfg or load_config()
     core = _load_core_frames(db, c, report_date)
+    hs_dates, hs_closes = _load_hs300_series(db, core["eff_report_date"])
     df_l1 = _slice_df_by_range(core["df_l1"], "as_of_date", range_key)
     anchors = core["anchors"]
 
@@ -1141,6 +1288,8 @@ def get_macro_charts_payload(
             "ceiling": ceiling_line,
             "regimes": regimes,
             "plain_regimes": plain_regimes,
+            "hs300_close": _align_hs300_to_dates(dates, hs_dates, hs_closes),
+            "milestones": _filter_milestones_for_dates(dates, core["eff_report_date"]),
         },
         "fx": {
             "dates": dates,
@@ -1163,11 +1312,13 @@ def get_tape_charts_payload(
     c = cfg or load_config()
     univ = universe if universe in ("sh_sz", "all_a") else "sh_sz"
     core = _load_core_frames(db, c, report_date)
+    hs_dates, hs_closes = _load_hs300_series(db, core["eff_report_date"])
     df_full = core["l3_frames"].get(univ, pd.DataFrame())
     df_u = _slice_df_by_range(df_full, "trade_date", range_key)
+    tape_dates = [_fmt_date(v) or "" for v in df_u["trade_date"]] if not df_u.empty else []
 
     series = {
-        "dates": [_fmt_date(v) for v in df_u["trade_date"]] if not df_u.empty else [],
+        "dates": tape_dates,
         "breadth_pct": [
             _clean_float(float(v) * 100.0 if pd.notna(v) else None, 1) for v in df_u["breadth"]
         ]
@@ -1194,6 +1345,8 @@ def get_tape_charts_payload(
         ]
         if not df_u.empty
         else [],
+        "hs300_close": _align_hs300_to_dates(tape_dates, hs_dates, hs_closes),
+        "milestones": _filter_milestones_for_dates(tape_dates, core["eff_report_date"]),
     }
 
     # 四象限最近 60 交易日
@@ -1388,4 +1541,401 @@ def get_ops_status_payload(
             "serving_isolated": c.serve_duckdb_path.exists(),
         },
         "allow_manual_sync": c.web.allow_manual_sync,
+    }
+
+
+_SECTOR_GROUP_LABELS: dict[str, str] = {
+    "tech": "科技 / AI / 消费电子",
+    "growth": "制造 / 成长 / 医药",
+    "fin_cyc": "金融 / 消费 / 周期 / 红利",
+}
+
+_SECTOR_STAGE_LABELS: dict[str, str] = {
+    "t1_preopen": "08:50 盘前终审（全维完备）",
+    "t0_evening": "21:30 晚间清算（含份额/净值）",
+    "t0_close": "16:30 盘后初筛（仅量价/龙头）",
+}
+
+_SECTOR_COMPLETENESS_LABELS: dict[str, str] = {
+    "full_complete": "量价 + 份额 + 净值 + 两融全完备",
+    "evening_no_margin": "份额与净值已出，待次日08:50两融终审",
+    "partial_pv": "盘后量价初筛，待21:30份额与次日08:50两融",
+}
+
+_ALERT_BADGE_MAP: dict[str, str] = {
+    "red_blackswan": "badge-high",
+    "red_crowd": "badge-high",
+    "orange_crowd": "badge-neutral",
+    "yellow_vol": "badge-info",
+    "yellow_watch": "badge-neutral",
+    "pullback_release": "badge-info",
+    "low_crowd_uptrend": "badge-ok",
+    "green": "badge-na",
+}
+
+
+def get_sector_radar_payload(
+    db: BruceDB,
+    cfg: AppConfig | None = None,
+    *,
+    report_date: date | None = None,
+) -> dict[str, Any]:
+    """构建「板块拥挤雷达」主视图数据（仅只读查询展示副本，零外部依赖）。"""
+    _ = cfg or load_config()
+    if not _table_exists(db, "calc_sector_radar_daily"):
+        return {
+            "has_data": False,
+            "report_date": report_date.isoformat() if report_date else None,
+            "is_historical": False,
+            "stage": "t0_close",
+            "stage_label": _SECTOR_STAGE_LABELS["t0_close"],
+            "data_completeness": "partial_pv",
+            "completeness_label": "尚未生成行业雷达数据",
+            "macro_gate": {
+                "mode": "nonbull_tight",
+                "label": "数据未就绪",
+                "badge_class": "badge-na",
+                "l1_regime": None,
+                "hs300_pe_pct_5y": None,
+                "hs300_regime": None,
+                "hsi_structure": None,
+                "plain_note": "请先运行行业雷达同步与计算任务。",
+            },
+            "summary_counts": {
+                "red_blackswan": 0,
+                "red_crowd": 0,
+                "orange_crowd": 0,
+                "yellow": 0,
+                "pullback_release": 0,
+                "low_crowd_uptrend": 0,
+                "green": 0,
+                "total": 0,
+            },
+            "etfs": [],
+            "decliner_top50": [],
+            "compliance": COMPLIANCE_NOTICE,
+        }
+
+    latest_avail = db.conn.execute("SELECT MAX(trade_date) FROM calc_sector_radar_daily").fetchone()[0]
+    if latest_avail is None:
+        return get_sector_radar_payload(db, cfg, report_date=None) if report_date else {
+            "has_data": False,
+            "report_date": None,
+            "is_historical": False,
+            "stage": "t0_close",
+            "stage_label": _SECTOR_STAGE_LABELS["t0_close"],
+            "data_completeness": "partial_pv",
+            "completeness_label": "尚未生成行业雷达数据",
+            "macro_gate": {
+                "mode": "nonbull_tight",
+                "label": "数据未就绪",
+                "badge_class": "badge-na",
+                "l1_regime": None,
+                "hs300_pe_pct_5y": None,
+                "hs300_regime": None,
+                "hsi_structure": None,
+                "plain_note": "库内暂无行业雷达记录。",
+            },
+            "summary_counts": {
+                "red_blackswan": 0,
+                "red_crowd": 0,
+                "orange_crowd": 0,
+                "yellow": 0,
+                "pullback_release": 0,
+                "low_crowd_uptrend": 0,
+                "green": 0,
+                "total": 0,
+            },
+            "etfs": [],
+            "decliner_top50": [],
+            "compliance": COMPLIANCE_NOTICE,
+        }
+
+    if report_date is not None:
+        eff_dt = db.conn.execute(
+            "SELECT MAX(trade_date) FROM calc_sector_radar_daily WHERE trade_date <= ?",
+            [report_date],
+        ).fetchone()[0] or latest_avail
+    else:
+        eff_dt = latest_avail
+    is_historical = bool(report_date is not None and eff_dt < latest_avail)
+
+    df = db.conn.execute(
+        """
+        SELECT trade_date, thscode, name, sector_group,
+               macro_gate_mode, l1_regime, hs300_pe_pct_5y, hs300_regime, hsi_structure,
+               close, ret_1d, oc_ret, vol20, vr20, vr20_z,
+               top10_wt, top2_wret, top2_oc, top10_fall50_cnt, top10_fall50_wt,
+               f1_crowd, f2_leader, f3_exhaust, f5b_l3_pen, score_t0,
+               sh_chg_1d, sh_chg_2d, sh_chg_5d, sh_5d_z, prem_pct, prem_chg_1d,
+               c_vol, c_sh_in, c_prem_surge, crowd_no_rz_score, f4_redeem,
+               top4_rz_z, top4_rz_bal_z, c_rz_bal, f5a_margin, crowd_z, score_preopen,
+               stage, data_completeness, alert_level, alert_label, rationale
+        FROM calc_sector_radar_daily
+        WHERE trade_date = ?
+        ORDER BY CASE alert_level
+            WHEN 'red_blackswan' THEN 7
+            WHEN 'red_crowd' THEN 6
+            WHEN 'orange_crowd' THEN 5
+            WHEN 'yellow_vol' THEN 4
+            WHEN 'yellow_watch' THEN 3
+            WHEN 'pullback_release' THEN 2
+            WHEN 'low_crowd_uptrend' THEN 1
+            ELSE 0 END DESC,
+            CASE
+                WHEN alert_level = 'pullback_release' THEN -COALESCE(ret_1d, 0.0)
+                WHEN alert_level = 'low_crowd_uptrend' THEN COALESCE(top2_wret, 0.0)
+                ELSE COALESCE(crowd_z, -99.0)
+            END DESC,
+            COALESCE(crowd_z, -99.0) DESC,
+            crowd_no_rz_score DESC,
+            COALESCE(vr20, 0.0) DESC
+        """,
+        [eff_dt],
+    ).fetchdf()
+
+    etfs: list[dict[str, Any]] = []
+    counts = {
+        "red_blackswan": 0,
+        "red_crowd": 0,
+        "orange_crowd": 0,
+        "yellow": 0,
+        "pullback_release": 0,
+        "low_crowd_uptrend": 0,
+        "green": 0,
+        "total": len(df),
+    }
+    for _, r in df.iterrows():
+        lvl = str(r["alert_level"])
+        if lvl == "red_blackswan":
+            counts["red_blackswan"] += 1
+        elif lvl == "red_crowd":
+            counts["red_crowd"] += 1
+        elif lvl == "orange_crowd":
+            counts["orange_crowd"] += 1
+        elif lvl in ("yellow_vol", "yellow_watch"):
+            counts["yellow"] += 1
+        elif lvl == "pullback_release":
+            counts["pullback_release"] += 1
+        elif lvl == "low_crowd_uptrend":
+            counts["low_crowd_uptrend"] += 1
+        else:
+            counts["green"] += 1
+
+        grp = str(r["sector_group"])
+        etfs.append(
+            {
+                "thscode": str(r["thscode"]),
+                "name": str(r["name"]),
+                "sector_group": grp,
+                "sector_group_label": _SECTOR_GROUP_LABELS.get(grp, grp),
+                "close": _clean_float(r["close"], 4),
+                "ret_1d": _clean_float(r["ret_1d"], 2),
+                "oc_ret": _clean_float(r["oc_ret"], 2),
+                "vol20": _clean_float(r["vol20"], 2),
+                "vr20": _clean_float(r["vr20"], 2),
+                "vr20_z": _clean_float(r["vr20_z"], 2),
+                "top10_wt": _clean_float(r["top10_wt"], 1),
+                "top2_wret": _clean_float(r["top2_wret"], 2),
+                "top2_oc": _clean_float(r["top2_oc"], 2),
+                "top10_fall50_cnt": _clean_int(r["top10_fall50_cnt"]),
+                "top10_fall50_wt": _clean_float(
+                    float(r["top10_fall50_wt"]) * 100.0 if pd.notna(r["top10_fall50_wt"]) else None, 1
+                ),
+                "f1_crowd": bool(r["f1_crowd"]),
+                "f2_leader": bool(r["f2_leader"]),
+                "f3_exhaust": bool(r["f3_exhaust"]),
+                "f5b_l3_pen": bool(r["f5b_l3_pen"]),
+                "score_t0": int(r["score_t0"]),
+                "sh_chg_1d": _clean_float(r["sh_chg_1d"], 2),
+                "sh_chg_2d": _clean_float(r["sh_chg_2d"], 2),
+                "sh_chg_5d": _clean_float(r["sh_chg_5d"], 2),
+                "sh_5d_z": _clean_float(r["sh_5d_z"], 2),
+                "prem_pct": _clean_float(r["prem_pct"], 2),
+                "prem_chg_1d": _clean_float(r["prem_chg_1d"], 2),
+                "c_vol": bool(r["c_vol"]),
+                "c_sh_in": bool(r["c_sh_in"]),
+                "c_prem_surge": bool(r["c_prem_surge"]),
+                "crowd_no_rz_score": int(r["crowd_no_rz_score"]),
+                "f4_redeem": bool(r["f4_redeem"]),
+                "top4_rz_z": _clean_float(r["top4_rz_z"], 2),
+                "top4_rz_bal_z": _clean_float(r["top4_rz_bal_z"], 2),
+                "c_rz_bal": bool(r["c_rz_bal"]),
+                "f5a_margin": bool(r["f5a_margin"]),
+                "crowd_z": _clean_float(r["crowd_z"], 2),
+                "score_preopen": int(r["score_preopen"]),
+                "stage": str(r["stage"]),
+                "data_completeness": str(r["data_completeness"]),
+                "alert_level": lvl,
+                "alert_label": str(r["alert_label"]),
+                "alert_badge_class": _ALERT_BADGE_MAP.get(lvl, "badge-na"),
+                "rationale": str(r["rationale"]),
+            }
+        )
+
+    # 汇总当日阶段、完备度与宏观门控
+    first = df.iloc[0] if not df.empty else None
+    comps = [e["data_completeness"] for e in etfs]
+    if comps and all(c == "full_complete" for c in comps):
+        eff_comp = "full_complete"
+        eff_stage = "t1_preopen"
+    elif any(c == "full_complete" for c in comps):
+        eff_comp = "full_complete"
+        eff_stage = "t1_preopen"
+    elif any(c == "evening_no_margin" for c in comps):
+        eff_comp = "evening_no_margin"
+        eff_stage = "t0_evening"
+    else:
+        eff_comp = "partial_pv"
+        eff_stage = "t0_close"
+
+    gate_mode = str(first["macro_gate_mode"]) if first is not None else "nonbull_tight"
+    l1_reg = str(first["l1_regime"]) if (first is not None and pd.notna(first["l1_regime"])) else None
+    pe5y = _clean_float(first["hs300_pe_pct_5y"] * 100.0 if (first is not None and pd.notna(first["hs300_pe_pct_5y"])) else None, 1)
+    hs_reg = str(first["hs300_regime"]) if (first is not None and pd.notna(first["hs300_regime"])) else None
+    hsi_st = str(first["hsi_structure"]) if (first is not None and pd.notna(first["hsi_structure"])) else None
+
+    hs_reg_cn = {"bull_trend": "沪深300上升趋势", "weak_bear": "沪深300偏弱下行", "chop_range": "沪深300震荡区间"}.get(hs_reg or "", "沪深300震荡")
+    hsi_cn = {"uptrend": "恒指上升", "breakout": "恒指突破", "sideways": "恒指震荡", "downtrend": "恒指走弱", "breakdown": "恒指破位"}.get(hsi_st or "", "恒指待确认")
+
+    if gate_mode == "bull_resonance":
+        gate_label = "共振牛市门控（降级高波提示）"
+        gate_badge = "badge-info"
+        gate_note = f"{hs_reg_cn} + {hsi_cn}（资金面：{l1_reg or '—'}，估值5Y分位 {f'{pe5y:.1f}%' if pe5y is not None else '—'}），高拥挤偏向剧烈震荡而非单边见顶。"
+    else:
+        gate_label = "非牛市 / 震荡紧平衡门控（高危单边风控）"
+        gate_badge = "badge-high"
+        gate_note = f"{hs_reg_cn} + {hsi_cn}（资金面：{l1_reg or '—'}，估值5Y分位 {f'{pe5y:.1f}%' if pe5y is not None else '—'}），拥挤超阈值后回撤风险显著抬升。"
+
+    # 全 A 跌股 Top50 穿透表
+    decliners: list[dict[str, Any]] = []
+    if _table_exists(db, "calc_l3_decliner_top50_daily"):
+        d_rows = db.conn.execute(
+            """
+            SELECT rank, thscode, stock_name, ret_1d, oc_ret, amount_yi, hit_etf_codes_json
+            FROM calc_l3_decliner_top50_daily
+            WHERE trade_date = ?
+            ORDER BY rank ASC
+            LIMIT 50
+            """,
+            [eff_dt],
+        ).fetchall()
+        for r in d_rows:
+            try:
+                hits = json.loads(r[6]) if r[6] else []
+            except ValueError:
+                hits = []
+            decliners.append(
+                {
+                    "rank": int(r[0]),
+                    "thscode": str(r[1]),
+                    "stock_name": str(r[2] or r[1]),
+                    "ret_1d": _clean_float(r[3], 2),
+                    "oc_ret": _clean_float(r[4], 2),
+                    "amount_yi": _clean_float(r[5], 2),
+                    "hit_etfs": hits,
+                }
+            )
+
+    return {
+        "has_data": not df.empty,
+        "report_date": eff_dt.isoformat(),
+        "is_historical": is_historical,
+        "stage": eff_stage,
+        "stage_label": _SECTOR_STAGE_LABELS.get(eff_stage, eff_stage),
+        "data_completeness": eff_comp,
+        "completeness_label": _SECTOR_COMPLETENESS_LABELS.get(eff_comp, eff_comp),
+        "macro_gate": {
+            "mode": gate_mode,
+            "label": gate_label,
+            "badge_class": gate_badge,
+            "l1_regime": l1_reg,
+            "hs300_pe_pct_5y": pe5y,
+            "hs300_regime": hs_reg,
+            "hsi_structure": hsi_st,
+            "plain_note": gate_note,
+        },
+        "summary_counts": counts,
+        "etfs": etfs,
+        "decliner_top50": decliners,
+        "compliance": COMPLIANCE_NOTICE,
+    }
+
+
+def get_sector_radar_detail_payload(
+    db: BruceDB,
+    cfg: AppConfig | None = None,
+    thscode: str = "",
+    *,
+    report_date: date | None = None,
+    days: int = 60,
+) -> dict[str, Any]:
+    """返回单只行业 ETF 近 N 个交易日的拥挤度时序与当日零前视前十重仓明细。"""
+    _ = cfg or load_config()
+    code = thscode.strip().upper()
+    if not code or not _table_exists(db, "calc_sector_radar_daily"):
+        return {"found": False, "thscode": code}
+
+    if report_date is not None:
+        eff_dt = db.conn.execute(
+            "SELECT MAX(trade_date) FROM calc_sector_radar_daily WHERE thscode = ? AND trade_date <= ?",
+            [code, report_date],
+        ).fetchone()[0]
+    else:
+        eff_dt = db.conn.execute(
+            "SELECT MAX(trade_date) FROM calc_sector_radar_daily WHERE thscode = ?",
+            [code],
+        ).fetchone()[0]
+
+    if eff_dt is None:
+        return {"found": False, "thscode": code}
+
+    hist = db.conn.execute(
+        """
+        SELECT trade_date, name, sector_group, close, ret_1d, vr20, sh_chg_1d, sh_chg_5d,
+               top4_rz_bal_z, crowd_z, crowd_no_rz_score, score_t0, score_preopen,
+               alert_level, alert_label, rationale, top_holdings_json
+        FROM calc_sector_radar_daily
+        WHERE thscode = ? AND trade_date <= ?
+        ORDER BY trade_date DESC
+        LIMIT ?
+        """,
+        [code, eff_dt, max(10, min(int(days), 360))],
+    ).fetchdf()
+    if hist.empty:
+        return {"found": False, "thscode": code}
+
+    hist = hist.sort_values("trade_date").reset_index(drop=True)
+    latest = hist.iloc[-1]
+    holdings: list[dict[str, Any]] = []
+    raw_hj = latest.get("top_holdings_json")
+    if raw_hj and pd.notna(raw_hj):
+        try:
+            holdings = json.loads(str(raw_hj))
+        except ValueError:
+            holdings = []
+
+    return {
+        "found": True,
+        "thscode": code,
+        "name": str(latest["name"]),
+        "sector_group": str(latest["sector_group"]),
+        "sector_group_label": _SECTOR_GROUP_LABELS.get(str(latest["sector_group"]), str(latest["sector_group"])),
+        "report_date": _fmt_date(latest["trade_date"]),
+        "alert_level": str(latest["alert_level"]),
+        "alert_label": str(latest["alert_label"]),
+        "rationale": str(latest["rationale"]),
+        "history": {
+            "dates": [_fmt_date(v) for v in hist["trade_date"]],
+            "close": [_clean_float(v, 4) for v in hist["close"]],
+            "ret_1d": [_clean_float(v, 2) for v in hist["ret_1d"]],
+            "vr20": [_clean_float(v, 2) for v in hist["vr20"]],
+            "sh_chg_5d": [_clean_float(v, 2) for v in hist["sh_chg_5d"]],
+            "top4_rz_bal_z": [_clean_float(v, 2) for v in hist["top4_rz_bal_z"]],
+            "crowd_z": [_clean_float(v, 2) for v in hist["crowd_z"]],
+            "crowd_no_rz_score": [int(v) for v in hist["crowd_no_rz_score"]],
+            "alert_level": [str(v) for v in hist["alert_level"]],
+            "alert_label": [str(v) for v in hist["alert_label"]],
+        },
+        "holdings": holdings,
     }

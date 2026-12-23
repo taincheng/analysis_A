@@ -18,6 +18,7 @@
 4. **上游仓库零入侵与双库隔离**：保持 `/Volumes/External/code/analysis_A/Financial-API` 原封不动；`bruce-observer` 通过 DuckDB `ATTACH ... (READ_ONLY)` 只读挂载 CLI 管理的 `market.duckdb`，所有新增原始表、派生表、配置表与审计表统一写入独立的 `bruce-observer/data/bruce.duckdb`。
 5. **数据诚实与 Fail-Closed**：外部或远程数据源失败、缺失、停牌、除零时，一律记录 `NULL` / `N/A` 并标注缺失原因，**严禁填 0、严禁用模拟数据补齐、严禁静默降级**；所有输出必须标注数据来源（如 `同花顺金融数据 API`）、截点日期（`Asia/Shanghai`）、复权口径（`不复权`/`后复权`）与时间窗口。
 6. **凭据零泄露**：同花顺 API Key 仅在运行时从用户级安全路径读取，**严禁硬编码、严禁写入代码/配置/日志/HTML/Git/CLI 参数**。
+7. **新增指标必过全数据层联合回测准入**：任何拟新增到引擎、看板或策略规则中的指标、状态标签或阈值，必须先基于整体数据层方法论（`L1 环境 × L2 结构 × L3 波动 × L3.5 行业雷达`）完成零前视、`T+1` 真实成交、去重叠显著性、样本内外/分年度稳定性、参数高原与最差案例审计，确认站得住脚后再落地生产代码（细则同步固化于工作区根目录 [AGENTS.md](file:///Volumes/External/code/analysis_A/AGENTS.md)）。
 
 ---
 

@@ -257,6 +257,19 @@ def test_etf_shares_1_for_2_split_produces_zero_false_inflow() -> None:
     assert cleaned_c[1].anomaly_reason == "feeder_conversion_jump"
     assert cleaned_c[1].exclude_from_pool_rate is True
 
+    # 场景 D：历史已带拆分因子（如 0.5），次日增量新行默认填 1.0 且原始份额平稳变化，必须继承 0.5 严禁误判反向拆分
+    inc_rows = [
+        EtfShareRawRow("159922.SZ", days[0], 60.0e8, 0.5),
+        EtfShareRawRow("159922.SZ", days[1], 61.2e8, 1.0),  # 增量新行默认 1.0，实际仅 +2%
+        EtfShareRawRow("159922.SZ", days[2], 62.424e8, 1.0),  # 连续次日亦为默认 1.0，实际 +2%
+    ]
+    cleaned_d = clean_etf_shares_series(inc_rows)
+    assert cleaned_d[1].split_adj_factor == pytest.approx(0.5)
+    assert cleaned_d[1].is_anomaly_flagged is False
+    assert cleaned_d[1].daily_change_rate == pytest.approx(0.02, abs=1e-9)
+    assert cleaned_d[2].split_adj_factor == pytest.approx(0.5)
+    assert cleaned_d[2].daily_change_rate == pytest.approx(0.02, abs=1e-9)
+
 
 def test_compute_l2_etf_flow_end_to_end_and_wording_discipline(tmp_path: Path) -> None:
     """端到端校验 ETF 份额速率计算：拆分日不产生虚假流入、破上轨文案严守“接近区间≠已见底”。"""

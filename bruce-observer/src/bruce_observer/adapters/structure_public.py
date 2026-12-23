@@ -851,11 +851,11 @@ def backfill_etf_shares_history(
         if sse_step_days > 1 and cal_dates:
             cal_dates = cal_dates[::sse_step_days] + ([cal_dates[-1]] if cal_dates[-1] != cal_dates[::sse_step_days][-1] else [])
 
-        # 检查哪些交易日尚未完整覆盖池内上交所 ETF（2021 年尚无 A500 等新基，>= 6 只即视为该日已回补；2025+ 需 >= 11 只）
+        # 检查哪些交易日尚未完整覆盖池内上交所 ETF（2021 年尚无 A500 等新基，>= 6 只即视为已回补；2025+ 需全覆盖）
         sse_counts = dict(
             db.conn.execute(
                 """
-                SELECT trade_date, COUNT(*)
+                SELECT trade_date, COUNT(DISTINCT thscode)
                 FROM raw_etf_shares_daily
                 WHERE thscode IN (SELECT thscode FROM ref_etf_pool WHERE is_active = TRUE AND thscode LIKE '%.SH')
                   AND trade_date BETWEEN ? AND ?
@@ -867,7 +867,7 @@ def backfill_etf_shares_history(
         missing_sse_dates = [
             d
             for d in cal_dates
-            if sse_counts.get(d, 0) < (11 if d >= date(2025, 1, 1) else 6)
+            if sse_counts.get(d, 0) < (len(sse_tickers) if d >= date(2025, 1, 1) else 6)
         ]
 
         def _fetch_one_sse_day(target_dt: date) -> tuple[date, list[tuple[Any, ...]], bool]:
@@ -965,18 +965,20 @@ def fetch_etf_shares_recent(
     sse_tickers = {c.split(".")[0]: c for c in pool_codes if c.endswith(".SH")}
     szse_tickers = {c.split(".")[0]: c for c in pool_codes if c.endswith(".SZ")}
 
-    # 已入库的上交所完整日期（>= 10 只上交所 ETF）默认跳过重复抓取，避免历史回补耗时
+    # 仅统计当前启用池（is_active=TRUE）的上交所 ETF 全覆盖日期，避免已停用代码顶替计数或遗漏单只活跃 ETF
     existing_sse_dates: set[date] = set()
-    if not force_refresh:
+    if not force_refresh and sse_tickers:
         rows_ex = db.conn.execute(
             """
             SELECT trade_date
             FROM raw_etf_shares_daily
-            WHERE thscode LIKE '%.SH'
+            WHERE thscode IN (
+                SELECT thscode FROM ref_etf_pool WHERE is_active = TRUE AND thscode LIKE '%.SH'
+            )
             GROUP BY trade_date
-            HAVING COUNT(*) >= ?
+            HAVING COUNT(DISTINCT thscode) >= ?
             """,
-            [max(1, len(sse_tickers) - 2)],
+            [len(sse_tickers)],
         ).fetchall()
         existing_sse_dates = {r[0] for r in rows_ex}
 
@@ -1107,6 +1109,118 @@ def _purge_stale_cross_source_pe_rows(db: BruceDB, series_id: str, primary_sourc
     return stale_cnt
 
 
+def sync_etf_prices_daily(
+    db: BruceDB,
+    config: AppConfig | None = None,
+    *,
+    days: int = 90,
+    write_db: bool = True,
+    force_refresh: bool = False,
+    hithink_adapter: HithinkRestAdapter | None = None,
+) -> SeriesProbeReport:
+    """从同花顺金融数据 API 批量同步 19 只活跃宽基 ETF 的前复权日线收盘价至 `raw_etf_prices_daily`。"""
+    cfg = config or load_config()
+    seed_draft_etf_pool(db, cfg)
+    t0 = time.perf_counter()
+    run_id = db.start_etl_run("sync_hithink_etf_prices_daily", "同花顺金融数据 API") if write_db else None
+    try:
+        pool_codes = [
+            str(r[0])
+            for r in db.conn.execute(
+                "SELECT thscode FROM ref_etf_pool WHERE is_active = TRUE ORDER BY thscode"
+            ).fetchall()
+        ]
+        if not pool_codes:
+            raise PublicSourceError("ref_etf_pool 中未找到启用中的宽基 ETF")
+
+        today_sh = datetime.now(ZoneInfo(cfg.timezone)).date()
+        eff_days = max(45, int(days))
+        start_dt = today_sh - timedelta(days=eff_days)
+        adapter = hithink_adapter or HithinkRestAdapter(cfg)
+        res = adapter.get_fund_daily_batch(
+            pool_codes,
+            start_date=start_dt,
+            end_date=today_sh,
+            force_refresh=force_refresh,
+        )
+        upsert_rows = [
+            (
+                r["thscode"],
+                r["trade_date"],
+                r["open"],
+                r["high"],
+                r["low"],
+                r["close"],
+                r["volume"],
+                r["turnover"],
+                "forward",
+                res.source,
+            )
+            for r in res.rows
+        ]
+        written = 0
+        if write_db and upsert_rows:
+            db.conn.execute("BEGIN TRANSACTION")
+            db.conn.executemany(
+                """
+                INSERT INTO raw_etf_prices_daily (
+                    thscode, trade_date, open, high, low, close, volume, turnover,
+                    adjust_mode, source, ingested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (thscode, trade_date) DO UPDATE SET
+                    open = EXCLUDED.open,
+                    high = EXCLUDED.high,
+                    low = EXCLUDED.low,
+                    close = EXCLUDED.close,
+                    volume = EXCLUDED.volume,
+                    turnover = EXCLUDED.turnover,
+                    adjust_mode = EXCLUDED.adjust_mode,
+                    source = EXCLUDED.source,
+                    ingested_at = EXCLUDED.ingested_at
+                """,
+                upsert_rows,
+            )
+            db.conn.execute("COMMIT")
+            written = len(upsert_rows)
+
+        dates = [r[1] for r in upsert_rows]
+        min_dt = min(dates) if dates else None
+        max_dt = max(dates) if dates else res.as_of_date
+        if run_id is not None:
+            db.finish_etl_run(run_id, status="success", rows_affected=written, as_of_date=max_dt)
+        return SeriesProbeReport(
+            "etf_prices_daily",
+            "l2",
+            "ok",
+            "同花顺金融数据 API (19只ETF前复权日线)",
+            len(upsert_rows),
+            written,
+            min_dt,
+            max_dt,
+            time.perf_counter() - t0,
+        )
+    except Exception as exc:
+        try:
+            db.conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        err_msg = f"{type(exc).__name__}: {exc}"
+        if run_id is not None:
+            db.finish_etl_run(run_id, status="failed", rows_affected=0, error_message=err_msg)
+        return SeriesProbeReport(
+            "etf_prices_daily",
+            "l2",
+            "failed",
+            "同花顺金融数据 API (19只ETF前复权日线)",
+            0,
+            0,
+            None,
+            None,
+            time.perf_counter() - t0,
+            err_msg,
+        )
+
+
 def sync_l2_daily_validators(
     db: BruceDB,
     config: AppConfig | None = None,
@@ -1114,9 +1228,11 @@ def sync_l2_daily_validators(
     write_db: bool = True,
     etf_sse_days: int = 5,
     force_refresh_etf: bool = False,
+    etf_price_days: int = 90,
+    hithink_adapter: HithinkRestAdapter | None = None,
 ) -> list[SeriesProbeReport]:
-    """轻量日频同步 L2 中 SLA <= 7d 的两项高频验证器：港股指数（HSI/HSTECH）与 19 只宽基 ETF 份额。"""
-    _ = config or load_config()
+    """轻量日频同步 L2 中 SLA <= 7d 的高频验证器：港股指数（HSI/HSTECH）、19 只宽基 ETF 份额与 ETF 前复权日线。"""
+    cfg = config or load_config()
     reports: list[SeriesProbeReport] = []
 
     # 1. 港股验证器：恒生指数 & 恒生科技（只看香港）
@@ -1204,6 +1320,18 @@ def sync_l2_daily_validators(
             )
         )
 
+    # 3. 19 只宽基 ETF 前复权日线收盘价（供固定资金流向报表折算亿元金额，Fail-Closed 不阻断主份额）
+    reports.append(
+        sync_etf_prices_daily(
+            db,
+            cfg,
+            days=max(etf_price_days, etf_sse_days * 2 + 45),
+            write_db=write_db,
+            force_refresh=force_refresh_etf,
+            hithink_adapter=hithink_adapter,
+        )
+    )
+
     return reports
 
 
@@ -1285,7 +1413,7 @@ def sync_l2_public_structure(
         run_macro_series_job(db, series_id="cn_gdp_ttm_yi", layer="l2", fetcher=fetch_cn_gdp_ttm, write_db=write_db)
     )
 
-    # 5 & 7. 港股验证器（HSI/HSTECH）与 19 只宽基 ETF 份额（复用轻量日频同步编排）
+    # 5 & 7. 港股验证器（HSI/HSTECH）、19 只宽基 ETF 份额与前复权日线（复用轻量日频同步编排）
     reports.extend(
         sync_l2_daily_validators(
             db,
@@ -1293,6 +1421,7 @@ def sync_l2_public_structure(
             write_db=write_db,
             etf_sse_days=etf_sse_days,
             force_refresh_etf=force_refresh_etf,
+            hithink_adapter=hithink_adapter,
         )
     )
 

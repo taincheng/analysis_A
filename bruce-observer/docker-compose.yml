@@ -22,6 +22,7 @@ services:
       BRUCE_WEB_COOKIE_SECURE: ${BRUCE_WEB_COOKIE_SECURE:-false}
       # 生产环境默认关闭网页直接触发同步，把凭据与写权限严格隔离在 scheduler 容器内
       BRUCE_WEB_ALLOW_SYNC: ${BRUCE_WEB_ALLOW_SYNC:-false}
+      BRUCE_WEB_AUTO_SCHEDULE: ${BRUCE_WEB_AUTO_SCHEDULE:-false}
     volumes:
       - ./data:/app/data:ro
       - ./output:/app/output:ro

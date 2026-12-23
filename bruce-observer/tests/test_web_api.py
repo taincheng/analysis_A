@@ -69,6 +69,13 @@ def test_web_api_endpoints_plain_language_zero_score_and_zero_leak(
     for item in ov["checkup"]["items"]:
         assert "score" not in item
         assert item["rating_hint"] and item["summary"]
+        assert item["semantic_label"] and item["compact_reading"]
+    assert "briefing" in ov and "score" not in ov["briefing"]
+    assert len(ov["briefing"]["layers"]) == 3
+    assert len(ov["briefing"]["scenario_cards"]) == 4
+    assert len(ov["briefing"]["delta_events"]) >= 1
+    assert len(ov["briefing"]["watch_triggers"]) >= 1
+    assert ov["briefing"]["history_anchor"]["available"] is True
     for pillar in ov["plain_summary"]["pillars"]:
         assert pillar["title"] and pillar["status_label"] and pillar["badge_class"]
     assert "大资金动向上，19 只宽基 ETF" in ov["plain_summary"]["lead_paragraph"]
@@ -89,6 +96,7 @@ def test_web_api_endpoints_plain_language_zero_score_and_zero_leak(
     assert ov_h["report_date"] == hist_date
     assert ov_h["is_historical"] is True
     assert f"截至 {hist_date}" in ov_h["plain_summary"]["headline"]
+    assert f"截至 {hist_date}" in ov_h["briefing"]["headline"]
     assert ov_h["plain_summary"]["headline"] != ov["plain_summary"]["headline"]
     assert ov_h["audit"]["memo"]["created_date"] <= hist_date
     for card in ov_h["benchmark_strip"]:
@@ -118,6 +126,10 @@ def test_web_api_endpoints_plain_language_zero_score_and_zero_leak(
     val_data = r_val.json()
     assert len(val_data["valuation_dispersion"]["items"]) >= 3
     assert len(val_data["erp"]["dates"]) >= 12
+    assert len(val_data["erp"]["hs300_close"]) == len(val_data["erp"]["dates"])
+    assert any(v is not None for v in val_data["erp"]["hs300_close"])
+    assert len(val_data["etf_flow"]["hs300_close"]) == len(val_data["etf_flow"]["dates"])
+    assert len(val_data["if_basis"]["hs300_close"]) == len(val_data["if_basis"]["dates"])
     assert val_data["erp"]["latest"]["mean_pct"] and val_data["erp"]["latest"]["dev_pct"]
     assert len(val_data["etf_flow"]["families"]) == 7
     # 5 日脉冲线与 20 日平滑节奏线绝不完全重叠
@@ -145,11 +157,20 @@ def test_web_api_endpoints_plain_language_zero_score_and_zero_leak(
         val_h["if_basis"]["dates"],
     ):
         assert series_dates and max(series_dates) <= hist_date
+    for ms_list in (
+        val_h["erp"]["milestones"],
+        val_h["etf_flow"]["milestones"],
+        val_h["if_basis"]["milestones"],
+    ):
+        for ms in ms_list:
+            assert ms["date"] <= hist_date and ms["orig_date"] <= hist_date
 
     r_mac = client.get("/api/v1/charts/macro?range=1y")
     assert r_mac.status_code == 200
     mac_data = r_mac.json()
     assert len(mac_data["corridor"]["dates"]) > 20
+    assert len(mac_data["corridor"]["hs300_close"]) == len(mac_data["corridor"]["dates"])
+    assert any(v is not None for v in mac_data["corridor"]["hs300_close"])
     assert len(mac_data["fx"]["cn_us_spread_pct"]) == len(mac_data["corridor"]["dates"])
 
     for univ in ("sh_sz", "all_a"):
@@ -158,6 +179,8 @@ def test_web_api_endpoints_plain_language_zero_score_and_zero_leak(
         tape_data = r_tape.json()
         assert tape_data["universe"] == univ
         assert len(tape_data["series"]["dates"]) > 10
+        assert len(tape_data["series"]["hs300_close"]) == len(tape_data["series"]["dates"])
+        assert any(v is not None for v in tape_data["series"]["hs300_close"])
         assert len(tape_data["pcr"]) == 3
         assert {p["variety_code"] for p in tape_data["pcr"]} == {"IO", "510300O", "510500O"}
 
@@ -255,4 +278,87 @@ def test_web_app_serves_built_spa_bundle(
     assert "A 股市场状态与数据结论看板" in r_root.text
     assert "/assets/" in r_root.text
     assert client.get("/api/v1/nonexistent").status_code == 404
+
+
+def test_web_embedded_auto_scheduler_and_sync_all_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from bruce_observer.ops.scheduler import PipelineRunSummary
+    import bruce_observer.web.app as web_app_mod
+
+    monkeypatch.delenv("BRUCE_WEB_PASSWORD", raising=False)
+    monkeypatch.setenv("BRUCE_WEB_ALLOW_SYNC", "true")
+    monkeypatch.setenv("BRUCE_WEB_AUTO_SCHEDULE", "true")
+    monkeypatch.setenv("BRUCE_SERVE_DUCKDB", str(tmp_path / "bruce_serve.duckdb"))
+    cfg = load_config()
+    publish_serving_snapshot(cfg.bruce_duckdb_path, cfg.serve_duckdb_path, checkpoint=False)
+
+    triggered_tiers: list[str] = []
+
+    def _fake_pipeline(tier: str, _cfg=None, *, force: bool = False, **_kwargs):
+        triggered_tiers.append(tier)
+        return PipelineRunSummary(
+            run_id=f"fake_{tier}",
+            tier=tier,
+            started_at="2026-12-23T10:30:00+08:00",
+            finished_at="2026-12-23T10:30:01+08:00",
+            status="success",
+            audit_alert_required=False,
+            audit_alert_message=None,
+            steps=(),
+            log_file=tmp_path / "pipeline_runs.jsonl",
+        )
+
+    monkeypatch.setattr(web_app_mod, "run_tiered_pipeline", _fake_pipeline)
+
+    app = create_app(cfg, enable_scheduler=True)
+    with TestClient(app) as client:
+        # 1. 服务启动后内置定时调度器默认进入 running 状态
+        r_st = client.get("/api/v1/ops/sync/status")
+        assert r_st.status_code == 200
+        st = r_st.json()
+        assert st["allow_manual_sync"] is True
+        assert st["scheduler"]["enabled"] is True
+        assert st["scheduler"]["running"] is True
+        assert st["scheduler"]["mode"] == "embedded_server"
+        assert len(st["scheduler"]["jobs"]) == 5
+        assert st["scheduler"]["next_run"] is not None
+
+        # 2. 验证服务端定时调度器到点自动触发且同分钟严格去重
+        tz = ZoneInfo(cfg.timezone)
+        sched = app.state.auto_scheduler
+        due_dt = datetime(2026, 12, 23, 16, 30, 5, tzinfo=tz)
+        fired_first = sched.tick(due_dt)
+        assert fired_first == ["daily"]
+        # 同分钟重复 tick 绝不重复触发
+        assert sched.tick(datetime(2026, 12, 23, 16, 30, 45, tzinfo=tz)) == []
+
+        # 等待后台线程完成
+        import time
+
+        for _ in range(50):
+            if not client.get("/api/v1/ops/sync/status").json()["sync_job"]["running"]:
+                break
+            time.sleep(0.02)
+
+        # 3. 顶栏「一键全部同步」接口（tier="all"）正常接收并执行
+        r_all = client.post("/api/v1/ops/sync", json={"tier": "all", "force_weekend": True})
+        assert r_all.status_code == 202
+        assert r_all.json()["accepted"] is True
+
+        for _ in range(50):
+            if not client.get("/api/v1/ops/sync/status").json()["sync_job"]["running"]:
+                break
+            time.sleep(0.02)
+
+        final_st = client.get("/api/v1/ops/sync/status").json()
+        assert final_st["sync_job"]["last_result"]["tier"] == "all"
+        assert final_st["sync_job"]["last_result"]["status"] == "success"
+        assert "daily" in triggered_tiers and "all" in triggered_tiers
+
+    # 退出 lifespan 后定时线程干净停止
+    assert app.state.auto_scheduler.is_running is False
 

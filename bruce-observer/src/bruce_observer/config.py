@@ -178,12 +178,33 @@ class OptionsSettings:
 
 
 @dataclass(frozen=True)
+class SectorRadarSettings:
+    crowd_z_orange: float = 1.0
+    crowd_z_red: float = 1.3
+    vr20_thresh: float = 1.5
+    sh5d_pct_thresh: float = 2.0
+    sh5d_z_thresh: float = 0.8
+    prem_chg_thresh: float = 0.15
+    rz_bal_z_thresh: float = 1.0
+    split_jump_thresh: float = 0.25
+    anomaly_jump_thresh: float = 0.30
+    pullback_ret_thresh: float = -3.0
+    pullback_combo_ret_thresh: float = -2.0
+    pullback_combo_fall50_cnt: int = 3
+    uptrend_crowd_z_max: float = 0.4
+    uptrend_rz_bal_z_max: float = 0.3
+    uptrend_top2_wret_min: float = 0.5
+    cold_crowd_z_thresh: float = -1.0
+
+
+@dataclass(frozen=True)
 class WebSettings:
     host: str = "127.0.0.1"
     port: int = 8000
     session_ttl_hours: int = 168
     cookie_secure: bool = False
     allow_manual_sync: bool = True
+    auto_schedule_enabled: bool = True
     static_dir: Path = Path("web/dist")
 
 
@@ -205,6 +226,7 @@ class AppConfig:
     serve_duckdb_path: Path = Path("data/bruce_serve.duckdb")
     policy_anchors_path: Path = Path("config/policy_rate_anchors.yaml")
     etf_pool_path: Path = Path("config/etf_pool_19.yaml")
+    sector_etf_pool_path: Path = Path("config/sector_etf_pool.yaml")
     timezone: str = "Asia/Shanghai"
     api: ApiSettings = field(default_factory=ApiSettings)
     l1: L1Settings = field(default_factory=L1Settings)
@@ -212,6 +234,7 @@ class AppConfig:
     l3: L3Settings = field(default_factory=L3Settings)
     futures: FuturesSettings = field(default_factory=FuturesSettings)
     options: OptionsSettings = field(default_factory=OptionsSettings)
+    sector_radar: SectorRadarSettings = field(default_factory=SectorRadarSettings)
     web: WebSettings = field(default_factory=WebSettings)
     _api_key_cache: SecretStr | None = field(default=None, repr=False, compare=False)
 
@@ -342,6 +365,7 @@ def load_config(
     l3_raw = raw.get("l3", {})
     fut_raw = raw.get("futures", {})
     opt_raw = raw.get("options", {})
+    sr_raw = raw.get("sector_radar", {})
     web_raw = raw.get("web", {})
     tz_raw = raw.get("timezone", {})
 
@@ -403,6 +427,12 @@ def load_config(
         if web_sync_env is not None
         else bool(web_raw.get("allow_manual_sync", True))
     )
+    web_sched_env = os.environ.get("BRUCE_WEB_AUTO_SCHEDULE")
+    web_auto_schedule = (
+        web_sched_env.strip().lower() in ("1", "true", "yes", "on")
+        if web_sched_env is not None
+        else bool(web_raw.get("auto_schedule_enabled", True))
+    )
     web_static_str = os.environ.get("BRUCE_WEB_STATIC_DIR", str(web_raw.get("static_dir", "web/dist")))
 
     return AppConfig(
@@ -424,6 +454,10 @@ def load_config(
         ),
         etf_pool_path=_resolve_path(
             paths.get("etf_pool_19", "config/etf_pool_19.yaml"),
+            root,
+        ),
+        sector_etf_pool_path=_resolve_path(
+            paths.get("sector_etf_pool", "config/sector_etf_pool.yaml"),
             root,
         ),
         timezone=str(tz_raw.get("name", "Asia/Shanghai")),
@@ -484,12 +518,31 @@ def load_config(
             coverage_warn_threshold=float(opt_raw.get("coverage_warn_threshold", 0.95)),
             expiry_week_days=int(opt_raw.get("expiry_week_days", 5)),
         ),
+        sector_radar=SectorRadarSettings(
+            crowd_z_orange=float(sr_raw.get("crowd_z_orange", 1.0)),
+            crowd_z_red=float(sr_raw.get("crowd_z_red", 1.3)),
+            vr20_thresh=float(sr_raw.get("vr20_thresh", 1.5)),
+            sh5d_pct_thresh=float(sr_raw.get("sh5d_pct_thresh", 2.0)),
+            sh5d_z_thresh=float(sr_raw.get("sh5d_z_thresh", 0.8)),
+            prem_chg_thresh=float(sr_raw.get("prem_chg_thresh", 0.15)),
+            rz_bal_z_thresh=float(sr_raw.get("rz_bal_z_thresh", 1.0)),
+            split_jump_thresh=float(sr_raw.get("split_jump_thresh", 0.25)),
+            anomaly_jump_thresh=float(sr_raw.get("anomaly_jump_thresh", 0.30)),
+            pullback_ret_thresh=float(sr_raw.get("pullback_ret_thresh", -3.0)),
+            pullback_combo_ret_thresh=float(sr_raw.get("pullback_combo_ret_thresh", -2.0)),
+            pullback_combo_fall50_cnt=int(sr_raw.get("pullback_combo_fall50_cnt", 3)),
+            uptrend_crowd_z_max=float(sr_raw.get("uptrend_crowd_z_max", 0.4)),
+            uptrend_rz_bal_z_max=float(sr_raw.get("uptrend_rz_bal_z_max", 0.3)),
+            uptrend_top2_wret_min=float(sr_raw.get("uptrend_top2_wret_min", 0.5)),
+            cold_crowd_z_thresh=float(sr_raw.get("cold_crowd_z_thresh", -1.0)),
+        ),
         web=WebSettings(
             host=web_host,
             port=web_port,
             session_ttl_hours=web_ttl,
             cookie_secure=web_cookie_secure,
             allow_manual_sync=web_allow_sync,
+            auto_schedule_enabled=web_auto_schedule,
             static_dir=_resolve_path(web_static_str, root),
         ),
     )

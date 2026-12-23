@@ -8,10 +8,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from bruce_observer.config import AppConfig, sanitize_text
 
@@ -99,3 +102,30 @@ class HithinkCliAdapter:
 
     def data_sync(self, timeout: float = 600.0) -> CliCommandResult:
         return self._run(["data", "sync"], timeout=timeout)
+
+    def run_json(
+        self,
+        args: list[str],
+        *,
+        timeout: float = 45.0,
+        retries: int = 2,
+    ) -> dict[str, Any]:
+        """以 `--format json` 调用同花顺 CLI 子命令并解析返回字典（自动脱敏与重试）。"""
+        full_args = list(args)
+        if "--format" not in full_args:
+            full_args.extend(["--format", "json"])
+        last_err = ""
+        for attempt in range(max(1, retries + 1)):
+            res = self._run(full_args, timeout=timeout)
+            if res.ok and res.stdout:
+                try:
+                    parsed = json.loads(res.stdout)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except ValueError as exc:
+                    last_err = sanitize_text(f"JSON解析失败: {exc}")
+            else:
+                last_err = res.stderr or f"returncode={res.returncode}"
+            if attempt < retries:
+                time.sleep(0.7 * (attempt + 1))
+        return {"ok": False, "error": last_err}

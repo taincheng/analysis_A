@@ -1,10 +1,15 @@
 import type {
   AuthStatus,
   AvailableDatesPayload,
+  EtfReportSortKey,
   MacroChartsPayload,
   OpsStatusPayload,
   OverviewPayload,
   RangeKey,
+  SectorRadarDetailPayload,
+  SectorRadarPayload,
+  SyncStatusPayload,
+  SyncTierKey,
   TapeChartsPayload,
   UniverseKey,
   ValuationChartsPayload,
@@ -90,11 +95,23 @@ export const api = {
     requestJson<MacroChartsPayload>(`/api/v1/charts/macro${buildQuery({ date, range })}`),
   getTapeCharts: (date?: string | null, range: RangeKey = "90d", universe: UniverseKey = "sh_sz") =>
     requestJson<TapeChartsPayload>(`/api/v1/charts/tape${buildQuery({ date, range, universe })}`),
+  getSectorRadar: (date?: string | null) =>
+    requestJson<SectorRadarPayload>(`/api/v1/sector-radar${buildQuery({ date })}`),
+  getSectorRadarDetail: (thscode: string, date?: string | null, days = 60) =>
+    requestJson<SectorRadarDetailPayload>(
+      `/api/v1/sector-radar/${encodeURIComponent(thscode)}${buildQuery({ date, days: String(days) })}`,
+    ),
   getOpsStatus: (date?: string | null) =>
     requestJson<OpsStatusPayload>(`/api/v1/ops/status${buildQuery({ date })}`),
-  triggerSync: (tier: "daily" | "weekly" | "biweekly", forceWeekend = false) =>
+  getSyncStatus: () => requestJson<SyncStatusPayload>("/api/v1/ops/sync/status"),
+  triggerSync: (tier: SyncTierKey, forceWeekend = false) =>
     requestJson<{ accepted: boolean; sync_job: OpsStatusPayload["sync_job"] }>("/api/v1/ops/sync", {
       method: "POST",
       body: JSON.stringify({ tier, force_weekend: forceWeekend }),
     }),
+  getEtfReportExportUrl: (
+    format: "md" | "csv",
+    date?: string | null,
+    sort: EtfReportSortKey = "flow_5d",
+  ) => `/api/v1/reports/etf-flows.${format}${buildQuery({ date, sort })}`,
 };
